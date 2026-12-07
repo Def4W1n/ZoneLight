@@ -1,0 +1,32 @@
+next_phase:
+  name: Next Phase
+  description: Cycle a ZoneLight room forward to the next registered circadian phase.
+  fields:
+    room_id:
+      name: Room ID
+      description: The ZoneLight room identifier to cycle.
+      required: true
+      selector:
+        text:
+
+prev_phase:
+  name: Previous Phase
+  description: Cycle a ZoneLight room backward to the previous registered circadian phase.
+  fields:
+    room_id:
+      name: Room ID
+      description: The ZoneLight room identifier to cycle.
+      required: true
+      selector:
+        text:
+
+reset_override:
+  name: Reset Override
+  description: Clear manual phase override on a ZoneLight room and return to AUTO mode.
+  fields:
+    room_id:
+      name: Room ID
+      description: The ZoneLight room identifier to reset.
+      required: true
+      selector:
+        text:

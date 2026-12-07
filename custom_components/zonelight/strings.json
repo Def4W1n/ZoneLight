@@ -1,0 +1,95 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up ZoneLight",
+        "description": "Configure the global circadian time engine, Zigbee queue pacing, and HomeKit proxy label.",
+        "data": {
+          "time_provider": "Time Engine Provider",
+          "queue_delay_ms": "Zigbee Queue Spacing (ms)",
+          "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
+          "homekit_label": "HomeKit Proxy Label",
+          "z2m_base_topic": "Zigbee2MQTT Base Topic",
+          "dry_run": "Dry-Run Mode (log commands without sending to hardware)"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only a single ZoneLight hub instance is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ZoneLight Configuration",
+        "menu_options": {
+          "global_settings": "Global Settings",
+          "add_room": "Add Room",
+          "add_light": "Add Proxy Light",
+          "add_switch": "Add Physical Switch Adapter",
+          "calibrate_select_light": "Scene Calibration Wizard (Z2M)"
+        }
+      },
+      "global_settings": {
+        "title": "Global Settings",
+        "data": {
+          "time_provider": "Time Engine Provider",
+          "queue_delay_ms": "Zigbee Queue Spacing (ms)",
+          "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
+          "homekit_label": "HomeKit Proxy Label",
+          "z2m_base_topic": "Zigbee2MQTT Base Topic",
+          "dry_run": "Dry-Run Mode (log commands without sending to hardware)"
+        }
+      },
+      "add_room": {
+        "title": "Add Room",
+        "data": {
+          "name": "Room Name"
+        }
+      },
+      "add_light": {
+        "title": "Add Proxy Light",
+        "data": {
+          "room_id": "Room",
+          "entity_id": "Physical Light Entity",
+          "name": "Proxy Light Name (optional)",
+          "driver_type": "Output Driver Mode",
+          "z2m_friendly_name": "Zigbee2MQTT Friendly Name (optional, auto-detected)",
+          "capability_override": "Capability Override (optional)",
+          "fallback_to_params": "Fall back to ParameterDriver if a phase is uncalibrated"
+        }
+      },
+      "add_switch": {
+        "title": "Add Physical Switch Adapter",
+        "data": {
+          "room_id": "Room",
+          "source_type": "Input Source Type",
+          "entity_id": "Switch Entity (for event/sensor source)",
+          "mqtt_topic": "MQTT Action Topic (for MQTT source)",
+          "target_light_entity_id": "Target Proxy Light (optional, defaults to room)"
+        }
+      },
+      "calibrate_select_light": {
+        "title": "Scene Calibration Wizard — Select Light",
+        "description": "Choose a SceneDriver light to calibrate its Zigbee2MQTT hardware scenes across all registered phases.",
+        "data": {
+          "entity_id": "Light to Calibrate"
+        }
+      },
+      "calibrate_phase": {
+        "title": "Calibrate Phase: {phase_name}",
+        "description": "The light **{light_name}** has been set to default preview values ({brightness_pct}%, {color_temp_kelvin} K). Adjust the bulb manually in Home Assistant or HomeKit if desired, then choose Confirm & Save to store Z2M Scene ID {z2m_scene_id} on topic `{z2m_topic}`.",
+        "data": {
+          "action": "Calibration Action"
+        }
+      }
+    },
+    "error": {
+      "no_rooms": "Create at least one room before adding lights or switches.",
+      "no_scene_lights": "No lights configured in SceneDriver mode are available to calibrate.",
+      "z2m_name_missing": "Could not resolve Zigbee2MQTT friendly_name for this light.",
+      "group_not_allowed": "Light groups are not allowed; add individual physical lights instead.",
+      "proxy_not_allowed": "Cannot wrap a ZoneLight Proxy Light inside another Proxy Light."
+    }
+  }
+}

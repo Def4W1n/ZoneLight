@@ -1,0 +1,34 @@
+networks:
+  zonelight-test-net:
+    name: zonelight-test-net
+    driver: bridge
+
+services:
+  mosquitto-zonelight-test:
+    image: docker.io/library/eclipse-mosquitto:2
+    container_name: mosquitto-zonelight-test
+    restart: unless-stopped
+    networks:
+      - zonelight-test-net
+    ports:
+      - "127.0.0.1:1884:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro,z
+      - ../test_config/mosquitto/data:/mosquitto/data:z
+      - ../test_config/mosquitto/log:/mosquitto/log:z
+
+  ha-zonelight-test:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ha-zonelight-test
+    restart: unless-stopped
+    depends_on:
+      - mosquitto-zonelight-test
+    networks:
+      - zonelight-test-net
+    ports:
+      - "127.0.0.1:8124:8123"
+    environment:
+      TZ: Europe/Prague
+    volumes:
+      - ../test_config:/config:z
+      - ../custom_components:/config/custom_components:ro,z

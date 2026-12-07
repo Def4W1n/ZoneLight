@@ -1,0 +1,29 @@
+# ZoneLight Isolated Podman Test Configuration (No Physical Zigbee Hardware)
+# Seeded into test_config/configuration.yaml (gitignored).
+default_config:
+
+# Provides virtual RGB/CCT/dimmable lights, switches, and sensors out of the box
+demo:
+
+# Helper entities for manual testing of rooms, overrides, and virtual switches
+input_boolean:
+  zonelight_test_switch:
+    name: ZoneLight Test Switch
+    initial: false
+
+input_select:
+  zonelight_test_action:
+    name: ZoneLight Test Switch Action
+    options:
+      - idle
+      - single
+      - double
+      - hold
+      - release
+    initial: idle
+
+logger:
+  default: info
+  logs:
+    custom_components.zonelight: debug
+    homeassistant.components.mqtt: info

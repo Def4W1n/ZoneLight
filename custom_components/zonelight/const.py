@@ -1,0 +1,133 @@
+"""Constants and default phase registry definitions for ZoneLight."""
+
+from __future__ import annotations
+
+from typing import Final
+
+from homeassistant.const import Platform
+
+DOMAIN: Final[str] = "zonelight"
+
+PLATFORMS: Final[list[Platform]] = [
+    Platform.LIGHT,
+    Platform.SELECT,
+    Platform.SWITCH,
+    Platform.BUTTON,
+]
+
+# Global configuration keys
+CONF_TIME_PROVIDER: Final[str] = "time_provider"
+CONF_QUEUE_DELAY_MS: Final[str] = "queue_delay_ms"
+CONF_ANTI_ZOMBIE_WINDOW_S: Final[str] = "anti_zombie_window_s"
+CONF_HOMEKIT_LABEL: Final[str] = "homekit_label"
+CONF_DRY_RUN: Final[str] = "dry_run"
+CONF_Z2M_BASE_TOPIC: Final[str] = "z2m_base_topic"
+CONF_FIXED_SCHEDULE: Final[str] = "fixed_schedule"
+CONF_HYBRID_BOUNDS: Final[str] = "hybrid_bounds"
+CONF_PHASES: Final[str] = "phases"
+
+# Structured collection keys in ConfigEntry options
+CONF_ROOMS: Final[str] = "rooms"
+CONF_LIGHTS: Final[str] = "lights"
+CONF_SWITCHES: Final[str] = "switches"
+
+# Room config keys
+CONF_ROOM_ID: Final[str] = "room_id"
+CONF_ROOM_NAME: Final[str] = "name"
+
+# Light config keys
+CONF_ENTITY_ID: Final[str] = "entity_id"
+CONF_LIGHT_NAME: Final[str] = "name"
+CONF_DRIVER_TYPE: Final[str] = "driver_type"
+CONF_Z2M_FRIENDLY_NAME: Final[str] = "z2m_friendly_name"
+CONF_CALIBRATED_SCENES: Final[str] = "calibrated_scenes"
+CONF_CAPABILITY_OVERRIDE: Final[str] = "capability_override"
+CONF_FALLBACK_TO_PARAMS: Final[str] = "fallback_to_params"
+CONF_HA_SCENES: Final[str] = "ha_scenes"
+
+# Switch / input adapter config keys
+CONF_SWITCH_ID: Final[str] = "switch_id"
+CONF_SWITCH_SOURCE_TYPE: Final[str] = "source_type"
+CONF_SWITCH_ENTITY_ID: Final[str] = "entity_id"
+CONF_SWITCH_MQTT_TOPIC: Final[str] = "mqtt_topic"
+CONF_TARGET_LIGHT_ENTITY_ID: Final[str] = "target_light_entity_id"
+CONF_EVENT_MAP: Final[str] = "event_map"
+
+# Time provider types
+TIME_PROVIDER_ASTRONOMICAL: Final[str] = "astronomical"
+TIME_PROVIDER_FIXED: Final[str] = "fixed"
+TIME_PROVIDER_HYBRID: Final[str] = "hybrid"
+
+# Driver types
+DRIVER_SCENE: Final[str] = "scene"
+DRIVER_PARAMETER: Final[str] = "parameter"
+
+# Light capability tiers (shared by Layer 4 drivers & proxy lights)
+CAPABILITY_ONOFF: Final[str] = "onoff"
+CAPABILITY_BRIGHTNESS: Final[str] = "brightness"
+CAPABILITY_COLOR_TEMP: Final[str] = "color_temp"
+CAPABILITY_COLOR: Final[str] = "color"
+
+# Input source types
+INPUT_SOURCE_EVENT: Final[str] = "event"
+INPUT_SOURCE_MQTT: Final[str] = "mqtt"
+INPUT_SOURCE_SENSOR: Final[str] = "sensor"
+
+# Defaults
+DEFAULT_TIME_PROVIDER: Final[str] = TIME_PROVIDER_ASTRONOMICAL
+DEFAULT_QUEUE_DELAY_MS: Final[int] = 350
+MIN_QUEUE_DELAY_MS: Final[int] = 100
+MAX_QUEUE_DELAY_MS: Final[int] = 2000
+DEFAULT_ANTI_ZOMBIE_WINDOW_S: Final[float] = 4.0
+DEFAULT_HOMEKIT_LABEL: Final[str] = "homekit_proxy"
+DEFAULT_DRY_RUN: Final[bool] = False
+DEFAULT_Z2M_BASE_TOPIC: Final[str] = "zigbee2mqtt"
+DEFAULT_COORDINATOR_UPDATE_S: Final[int] = 60
+
+# Service names
+SERVICE_NEXT_PHASE: Final[str] = "next_phase"
+SERVICE_PREV_PHASE: Final[str] = "prev_phase"
+SERVICE_RESET_OVERRIDE: Final[str] = "reset_override"
+ATTR_ROOM_ID: Final[str] = "room_id"
+
+# Single Source of Truth: default phase definitions.
+# Adding a new phase entry here (or registering it in PhaseRegistry)
+# automatically propagates to Room selects, cycling math, Calibration Wizard,
+# and SceneDriver fallback.
+DEFAULT_PHASES: Final[tuple[dict[str, object], ...]] = (
+    {
+        "phase_id": "morning",
+        "z2m_scene_id": 1,
+        "name": "Morning",
+        "default_brightness_pct": 75,
+        "default_color_temp_kelvin": 4000,
+    },
+    {
+        "phase_id": "day",
+        "z2m_scene_id": 2,
+        "name": "Day",
+        "default_brightness_pct": 100,
+        "default_color_temp_kelvin": 5000,
+    },
+    {
+        "phase_id": "dusk",
+        "z2m_scene_id": 3,
+        "name": "Dusk",
+        "default_brightness_pct": 70,
+        "default_color_temp_kelvin": 3200,
+    },
+    {
+        "phase_id": "evening",
+        "z2m_scene_id": 4,
+        "name": "Evening",
+        "default_brightness_pct": 45,
+        "default_color_temp_kelvin": 2700,
+    },
+    {
+        "phase_id": "night",
+        "z2m_scene_id": 5,
+        "name": "Night",
+        "default_brightness_pct": 15,
+        "default_color_temp_kelvin": 2200,
+    },
+)
