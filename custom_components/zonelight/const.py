@@ -19,6 +19,8 @@ PLATFORMS: Final[list[Platform]] = [
 CONF_TIME_PROVIDER: Final[str] = "time_provider"
 CONF_QUEUE_DELAY_MS: Final[str] = "queue_delay_ms"
 CONF_ANTI_ZOMBIE_WINDOW_S: Final[str] = "anti_zombie_window_s"
+CONF_PRESET_OVERRIDE_TIMEOUT_S: Final[str] = "preset_override_timeout_s"
+CONF_SYNC_ON_EXTERNAL_TURN_ON: Final[str] = "sync_on_external_turn_on"
 CONF_HOMEKIT_LABEL: Final[str] = "homekit_label"
 CONF_DRY_RUN: Final[str] = "dry_run"
 CONF_Z2M_BASE_TOPIC: Final[str] = "z2m_base_topic"
@@ -38,6 +40,8 @@ CONF_ROOM_NAME: Final[str] = "name"
 # Light config keys
 CONF_ENTITY_ID: Final[str] = "entity_id"
 CONF_LIGHT_NAME: Final[str] = "name"
+CONF_LIGHT_ROLE: Final[str] = "light_role"
+CONF_MEMBER_ENTITY_IDS: Final[str] = "member_entity_ids"
 CONF_DRIVER_TYPE: Final[str] = "driver_type"
 CONF_Z2M_FRIENDLY_NAME: Final[str] = "z2m_friendly_name"
 CONF_CALIBRATED_SCENES: Final[str] = "calibrated_scenes"
@@ -62,6 +66,13 @@ TIME_PROVIDER_HYBRID: Final[str] = "hybrid"
 DRIVER_SCENE: Final[str] = "scene"
 DRIVER_PARAMETER: Final[str] = "parameter"
 
+# Light roles (individual bulb, multi-bulb fixture, or composite zone group)
+LIGHT_ROLE_INDIVIDUAL: Final[str] = "individual"
+LIGHT_ROLE_FIXTURE_GROUP: Final[str] = "fixture_group"
+LIGHT_ROLE_ZONE_GROUP: Final[str] = "zone_group"
+LIGHT_ROLE_LEGACY_GROUP: Final[str] = "group"
+DEFAULT_LIGHT_ROLE: Final[str] = LIGHT_ROLE_INDIVIDUAL
+
 # Light capability tiers (shared by Layer 4 drivers & proxy lights)
 CAPABILITY_ONOFF: Final[str] = "onoff"
 CAPABILITY_BRIGHTNESS: Final[str] = "brightness"
@@ -79,6 +90,8 @@ DEFAULT_QUEUE_DELAY_MS: Final[int] = 350
 MIN_QUEUE_DELAY_MS: Final[int] = 100
 MAX_QUEUE_DELAY_MS: Final[int] = 2000
 DEFAULT_ANTI_ZOMBIE_WINDOW_S: Final[float] = 4.0
+DEFAULT_PRESET_OVERRIDE_TIMEOUT_S: Final[int] = 300
+DEFAULT_SYNC_ON_EXTERNAL_TURN_ON: Final[bool] = False
 DEFAULT_HOMEKIT_LABEL: Final[str] = "homekit_proxy"
 DEFAULT_DRY_RUN: Final[bool] = False
 DEFAULT_Z2M_BASE_TOPIC: Final[str] = "zigbee2mqtt"

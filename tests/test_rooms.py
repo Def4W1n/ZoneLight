@@ -128,3 +128,491 @@ async def test_anti_zombie_lockout_blocks_phase_sync_and_enables_auto_reset(
     finally:
         room.async_stop_tracking()
         await queue.stop()
+
+
+async def test_smart_group_phase_sync_full_group_on_sends_single_group_command(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """When 100% of a group's members are ON, phase sync sends 1 group command & 0 duplicates."""
+    import json
+
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+    from custom_components.zonelight.drivers import SceneDriver
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    param_driver = ParameterDriver(hass, registry, queue)
+    scene_driver = SceneDriver(hass, registry, queue, param_driver)
+
+    room = RoomController(
+        hass, RoomConfig(room_id="living", name="Living Room"), registry
+    )
+    group_cfg = LightConfig(
+        entity_id="light.living_group",
+        room_id="living",
+        name="Living Group",
+        driver_type="scene",
+        light_role=LIGHT_ROLE_ZONE_GROUP,
+        member_entity_ids=("light.b1", "light.b2", "light.b3"),
+        z2m_friendly_name="living_group",
+        calibrated_scenes={"evening": 4},
+    )
+    room.bind_light(group_cfg, scene_driver)
+
+    members = ["light.b1", "light.b2", "light.b3"]
+    for eid in members:
+        room.bind_light(
+            LightConfig(
+                entity_id=eid,
+                room_id="living",
+                name=eid,
+                driver_type="parameter",
+                light_role=LIGHT_ROLE_INDIVIDUAL,
+            ),
+            param_driver,
+        )
+        hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+
+    hass.states.async_set(
+        "light.living_group",
+        "on",
+        {"entity_id": members, "supported_color_modes": ["color_temp"]},
+    )
+
+    try:
+        ctx = LightStateContext(
+            phase_id="evening",
+            next_phase_id="night",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),
+        )
+        updated = await room.async_handle_global_context(ctx)
+        del updated
+        await queue.wait_until_idle()
+    finally:
+        await queue.stop()
+
+    # Exactly 1 single group multicast recall and 0 individual light.turn_on commands!
+    assert len(capture_service_calls["mqtt.publish"]) == 1
+    assert capture_service_calls["mqtt.publish"][0]["topic"] == "zigbee2mqtt/living_group/set"
+    assert json.loads(capture_service_calls["mqtt.publish"][0]["payload"]) == {"scene_recall": 4}
+    assert capture_service_calls["light.turn_on"] == []
+
+
+async def test_smart_group_phase_sync_partial_group_on_updates_only_on_bulb(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """When only 1 of 3 group members is ON, phase sync sends 0 group cmds & updates only the 1 ON bulb."""
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+    from custom_components.zonelight.drivers import SceneDriver
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    param_driver = ParameterDriver(hass, registry, queue)
+    scene_driver = SceneDriver(hass, registry, queue, param_driver)
+
+    room = RoomController(
+        hass, RoomConfig(room_id="living", name="Living Room"), registry
+    )
+    group_cfg = LightConfig(
+        entity_id="light.living_group",
+        room_id="living",
+        name="Living Group",
+        driver_type="scene",
+        light_role=LIGHT_ROLE_ZONE_GROUP,
+        member_entity_ids=("light.b1", "light.b2", "light.b3"),
+        z2m_friendly_name="living_group",
+        calibrated_scenes={"evening": 4},
+    )
+    room.bind_light(group_cfg, scene_driver)
+
+    members = ["light.b1", "light.b2", "light.b3"]
+    for eid in members:
+        room.bind_light(
+            LightConfig(
+                entity_id=eid,
+                room_id="living",
+                name=eid,
+                driver_type="parameter",
+                light_role=LIGHT_ROLE_INDIVIDUAL,
+            ),
+            param_driver,
+        )
+
+    # Only b1 is ON; b2 and b3 are OFF
+    hass.states.async_set("light.b1", "on", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.b2", "off", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.b3", "off", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set(
+        "light.living_group",
+        "on",
+        {"entity_id": members, "supported_color_modes": ["color_temp"]},
+    )
+
+    try:
+        ctx = LightStateContext(
+            phase_id="evening",
+            next_phase_id="night",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),
+        )
+        await room.async_handle_global_context(ctx)
+        await queue.wait_until_idle()
+    finally:
+        await queue.stop()
+
+    # 0 group commands (Rule #3 preserved!), and ONLY light.b1 updated individually
+    assert capture_service_calls["mqtt.publish"] == []
+    assert len(capture_service_calls["light.turn_on"]) == 1
+    assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.b1"
+
+
+async def test_fixture_group_always_updates_in_single_group_command_when_on(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """A `fixture_group` (multi-bulb chandelier) updates in 1 single group command whenever ON."""
+    import json
+
+    from custom_components.zonelight.const import LIGHT_ROLE_FIXTURE_GROUP
+    from custom_components.zonelight.drivers import SceneDriver
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    param_driver = ParameterDriver(hass, registry, queue)
+    scene_driver = SceneDriver(hass, registry, queue, param_driver)
+
+    room = RoomController(
+        hass, RoomConfig(room_id="kitchen", name="Kitchen"), registry
+    )
+    chandelier = LightConfig(
+        entity_id="light.kitchen_chandelier",
+        room_id="kitchen",
+        name="Kitchen Chandelier",
+        driver_type="scene",
+        light_role=LIGHT_ROLE_FIXTURE_GROUP,
+        z2m_friendly_name="kitchen_chandelier",
+        calibrated_scenes={"evening": 4},
+    )
+    room.bind_light(chandelier, scene_driver)
+
+    hass.states.async_set(
+        "light.kitchen_chandelier", "on", {"supported_color_modes": ["color_temp"]}
+    )
+
+    try:
+        ctx = LightStateContext(
+            phase_id="evening",
+            next_phase_id="night",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),
+        )
+        await room.async_handle_global_context(ctx)
+        await queue.wait_until_idle()
+    finally:
+        await queue.stop()
+
+    assert len(capture_service_calls["mqtt.publish"]) == 1
+    assert (
+        capture_service_calls["mqtt.publish"][0]["topic"]
+        == "zigbee2mqtt/kitchen_chandelier/set"
+    )
+    assert json.loads(capture_service_calls["mqtt.publish"][0]["payload"]) == {
+        "scene_recall": 4
+    }
+    assert capture_service_calls["light.turn_on"] == []
+
+
+async def test_two_distinct_zone_groups_with_explicit_members(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Two distinct zone_groups in the same room (100% ON vs 50% ON) never collide."""
+    import json
+
+    from custom_components.zonelight.const import (
+        LIGHT_ROLE_INDIVIDUAL,
+        LIGHT_ROLE_ZONE_GROUP,
+    )
+    from custom_components.zonelight.drivers import SceneDriver
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    param_driver = ParameterDriver(hass, registry, queue)
+    scene_driver = SceneDriver(hass, registry, queue, param_driver)
+
+    room = RoomController(
+        hass, RoomConfig(room_id="living", name="Living Room"), registry
+    )
+
+    # Zone group 1: Chandeliers (ch1 + ch2) -> 100% ON
+    room.bind_light(
+        LightConfig(
+            entity_id="light.living_chandeliers",
+            room_id="living",
+            name="Living Chandeliers",
+            driver_type="scene",
+            light_role=LIGHT_ROLE_ZONE_GROUP,
+            member_entity_ids=("light.ch1", "light.ch2"),
+            z2m_friendly_name="living_chandeliers",
+            calibrated_scenes={"evening": 4},
+        ),
+        scene_driver,
+    )
+    # Zone group 2: Lamps (lamp1 + lamp2) -> 50% ON (lamp1 ON, lamp2 OFF)
+    room.bind_light(
+        LightConfig(
+            entity_id="light.living_lamps",
+            room_id="living",
+            name="Living Lamps",
+            driver_type="scene",
+            light_role=LIGHT_ROLE_ZONE_GROUP,
+            member_entity_ids=("light.lamp1", "light.lamp2"),
+            z2m_friendly_name="living_lamps",
+            calibrated_scenes={"evening": 4},
+        ),
+        scene_driver,
+    )
+
+    # Individual bulbs
+    for eid, state in (
+        ("light.ch1", "on"),
+        ("light.ch2", "on"),
+        ("light.lamp1", "on"),
+        ("light.lamp2", "off"),
+    ):
+        room.bind_light(
+            LightConfig(
+                entity_id=eid,
+                room_id="living",
+                name=eid,
+                driver_type="parameter",
+                light_role=LIGHT_ROLE_INDIVIDUAL,
+            ),
+            param_driver,
+        )
+        hass.states.async_set(eid, state, {"supported_color_modes": ["color_temp"]})
+
+    hass.states.async_set(
+        "light.living_chandeliers", "on", {"supported_color_modes": ["color_temp"]}
+    )
+    hass.states.async_set(
+        "light.living_lamps", "on", {"supported_color_modes": ["color_temp"]}
+    )
+
+    try:
+        ctx = LightStateContext(
+            phase_id="evening",
+            next_phase_id="night",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),
+        )
+        await room.async_handle_global_context(ctx)
+        await queue.wait_until_idle()
+    finally:
+        await queue.stop()
+
+    # 1 group recall for Chandeliers (100% ON), 0 for Lamps (50% ON)
+    assert len(capture_service_calls["mqtt.publish"]) == 1
+    assert (
+        capture_service_calls["mqtt.publish"][0]["topic"]
+        == "zigbee2mqtt/living_chandeliers/set"
+    )
+    assert json.loads(capture_service_calls["mqtt.publish"][0]["payload"]) == {
+        "scene_recall": 4
+    }
+
+    # 1 individual update for lamp1 only (ch1/ch2 handled by group, lamp2 is OFF)
+    assert len(capture_service_calls["light.turn_on"]) == 1
+    assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.lamp1"
+
+    # Also verify legacy "group" normalizes cleanly to zone_group
+    legacy = LightConfig(
+        entity_id="light.legacy_grp",
+        room_id="living",
+        name="Legacy",
+        driver_type="parameter",
+        light_role="group",
+    )
+    assert legacy.is_zone_group is True
+
+
+async def test_preset_override_timeout_resets_when_lights_stay_off_and_cancels_on_turn_on(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Changing phase while lights are OFF auto-resets after preset timeout, unless a light turns ON."""
+    del capture_service_calls
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(
+        hass,
+        RoomConfig(room_id="hall", name="Hall"),
+        registry,
+        anti_zombie_window_s=0.1,
+        preset_override_timeout_s=0.15,
+    )
+    room.bind_light(
+        LightConfig(
+            entity_id="light.hall_main",
+            room_id="hall",
+            name="Hall Main",
+            driver_type="parameter",
+        ),
+        driver,
+    )
+    room.async_start_tracking()
+
+    try:
+        # 1. All lights OFF -> change phase -> stays PHASE_OVERRIDE, then auto-resets after 0.15s
+        hass.states.async_set("light.hall_main", "off")
+        await room.async_set_phase("evening")
+        assert room.mode == RoomMode.PHASE_OVERRIDE
+
+        await asyncio.sleep(0.22)
+        assert room.mode == RoomMode.AUTO
+
+        # 2. All lights OFF -> change phase -> turn light ON before timeout -> override stays active!
+        await room.async_set_phase("evening")
+        assert room.mode == RoomMode.PHASE_OVERRIDE
+
+        await asyncio.sleep(0.05)
+        hass.states.async_set("light.hall_main", "on")
+        await hass.async_block_till_done()
+
+        await asyncio.sleep(0.18)
+        assert room.mode == RoomMode.PHASE_OVERRIDE
+    finally:
+        room.async_stop_tracking()
+        await queue.stop()
+
+
+async def test_nested_zone_group_toggle_sends_single_command(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """async_toggle_room() coalesces nested zone_groups into 1 single command on ON and OFF."""
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(hass, RoomConfig(room_id="big", name="Big"), registry)
+    room.bind_light(
+        LightConfig("light.b1", "big", "B1", "parameter", LIGHT_ROLE_INDIVIDUAL), driver
+    )
+    room.bind_light(
+        LightConfig("light.b2", "big", "B2", "parameter", LIGHT_ROLE_INDIVIDUAL), driver
+    )
+    room.bind_light(
+        LightConfig(
+            "light.sub_grp",
+            "big",
+            "Sub",
+            "parameter",
+            LIGHT_ROLE_ZONE_GROUP,
+            member_entity_ids=("light.b1", "light.b2"),
+        ),
+        driver,
+    )
+    room.bind_light(
+        LightConfig(
+            "light.parent_grp",
+            "big",
+            "Parent",
+            "parameter",
+            LIGHT_ROLE_ZONE_GROUP,
+            member_entity_ids=("light.sub_grp",),
+        ),
+        driver,
+    )
+    for eid in ("light.b1", "light.b2", "light.sub_grp", "light.parent_grp"):
+        hass.states.async_set(eid, "off", {"supported_color_modes": ["color_temp"]})
+
+    try:
+        await room.async_toggle_room()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_on"]) == 1
+        assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.parent_grp"
+
+        for eid in ("light.b1", "light.b2", "light.sub_grp", "light.parent_grp"):
+            hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+        await room.async_toggle_room()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_off"]) == 1
+        assert capture_service_calls["light.turn_off"][0]["entity_id"] == "light.parent_grp"
+    finally:
+        await queue.stop()
+
+
+async def test_external_turn_on_sync_and_manual_dim_brightness_lock(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """External unavailable->on syncs active phase; MANUAL_DIM locks brightness across phase changes."""
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(
+        hass,
+        RoomConfig(room_id="den", name="Den"),
+        registry,
+        sync_on_external_turn_on=True,
+    )
+    room.bind_light(
+        LightConfig("light.den_lamp", "den", "Den Lamp", "parameter"), driver
+    )
+    room.async_start_tracking()
+
+    try:
+        # 1. External power restore: unavailable -> on triggers auto-sync
+        hass.states.async_set(
+            "light.den_lamp", "unavailable", {"supported_color_modes": ["color_temp"]}
+        )
+        hass.states.async_set(
+            "light.den_lamp", "on", {"supported_color_modes": ["color_temp"]}
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_on"]) == 1
+
+        # 2. User dims brightness to 42 -> enters MANUAL_DIM; phase change adapts Kelvin but keeps 42!
+        capture_service_calls["light.turn_on"].clear()
+        room.record_manual_dim("light.den_lamp", 42)
+        assert room.mode == RoomMode.MANUAL_DIM
+
+        ctx = LightStateContext(
+            phase_id="night",
+            next_phase_id="morning",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 8, 23, 0, tzinfo=timezone.utc),
+        )
+        await room.async_handle_global_context(ctx)
+        await queue.wait_until_idle()
+
+        assert len(capture_service_calls["light.turn_on"]) == 1
+        call_data = capture_service_calls["light.turn_on"][0]
+        assert call_data["brightness"] == 42
+        assert call_data["color_temp_kelvin"] == registry.get("night").default_color_temp_kelvin
+
+        # 3. Light turns off -> clears MANUAL_DIM back to AUTO
+        hass.states.async_set("light.den_lamp", "off")
+        await hass.async_block_till_done()
+        assert room.mode == RoomMode.AUTO
+        assert room.get_locked_brightness("light.den_lamp") is None
+    finally:
+        room.async_stop_tracking()
+        await queue.stop()

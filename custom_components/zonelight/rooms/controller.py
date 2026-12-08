@@ -7,12 +7,17 @@ from collections.abc import Callable
 import logging
 import time
 
+from homeassistant.components.light import ATTR_BRIGHTNESS
 from homeassistant.const import STATE_ON
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from ..const import DEFAULT_ANTI_ZOMBIE_WINDOW_S
+from ..const import (
+    DEFAULT_ANTI_ZOMBIE_WINDOW_S,
+    DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
+    DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
+)
 from ..drivers.base import BaseOutputDriver
 from ..models import CommandPriority, LightConfig, LightStateContext, RoomConfig, RoomMode
 from ..phases import PhaseRegistry
@@ -38,12 +43,16 @@ class RoomController:
         registry: PhaseRegistry,
         *,
         anti_zombie_window_s: float = DEFAULT_ANTI_ZOMBIE_WINDOW_S,
+        preset_override_timeout_s: float = DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
+        sync_on_external_turn_on: bool = DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
         monotonic_fn: Callable[[], float] | None = None,
     ) -> None:
         self._hass = hass
         self._config = config
         self._registry = registry
         self._anti_zombie_window_s = max(0.0, anti_zombie_window_s)
+        self._preset_override_timeout_s = max(0.0, float(preset_override_timeout_s))
+        self._sync_on_external_turn_on = sync_on_external_turn_on
         self._monotonic: Callable[[], float] = monotonic_fn or time.monotonic
 
         self._mode: RoomMode = RoomMode.AUTO
@@ -57,6 +66,8 @@ class RoomController:
 
         self._lights: dict[str, tuple[LightConfig, BaseOutputDriver]] = {}
         self._turn_off_lockouts: dict[str, float] = {}
+        self._internal_turn_on_ts: dict[str, float] = {}
+        self._manual_dim_brightness: dict[str, int] = {}
         self._auto_reset_task: asyncio.Task[None] | None = None
         self._unsub_state_tracker: Callable[[], None] | None = None
         self._listeners: list[Callable[[], None]] = []
@@ -149,10 +160,80 @@ class RoomController:
             self._unsub_state_tracker = None
         self._cancel_auto_reset_timer()
 
+    def resolve_group_members(self, light_cfg: LightConfig) -> list[str]:
+        """Resolve member bulb entity IDs for a configured light.
+
+        - `fixture_group`: returns `[]` (acts as a single luminaire with no child lights).
+        - `zone_group`: returns explicit `member_entity_ids` if configured, falling back
+          to the entity's HA `entity_id` attribute if present.
+        - `individual`: returns `[]`.
+        """
+        if not light_cfg.is_zone_group:
+            return []
+
+        if light_cfg.member_entity_ids:
+            return list(light_cfg.member_entity_ids)
+
+        state = self._hass.states.get(light_cfg.entity_id)
+        if state is not None:
+            raw_members = state.attributes.get("entity_id")
+            if isinstance(raw_members, (list, tuple)):
+                return [str(m) for m in raw_members if isinstance(m, str)]
+
+        return []
+
+    def _expand_zone_group_tree(
+        self, light_cfg: LightConfig, _visited: set[str] | None = None
+    ) -> tuple[list[str], set[str]]:
+        """Recursively resolve a zone_group into (leaf_entities_to_check, all_covered_ids).
+
+        Handles nested zone_groups (e.g. 'All Room' -> 'All Chandeliers' + 'All Lamps'
+        -> fixture_groups + individual bulbs) safely without cycles.
+        """
+        visited = set(_visited) if _visited is not None else set()
+        if light_cfg.entity_id in visited:
+            return [], set()
+        visited.add(light_cfg.entity_id)
+
+        direct = self.resolve_group_members(light_cfg)
+        if not direct:
+            return [], set()
+
+        leaves: list[str] = []
+        covered: set[str] = set()
+        for member_eid in direct:
+            covered.add(member_eid)
+            sub_entry = self._lights.get(member_eid)
+            if sub_entry is not None and sub_entry[0].is_zone_group:
+                sub_leaves, sub_covered = self._expand_zone_group_tree(
+                    sub_entry[0], visited
+                )
+                if sub_leaves:
+                    leaves.extend(sub_leaves)
+                    covered.update(sub_covered)
+                else:
+                    leaves.append(member_eid)
+            else:
+                leaves.append(member_eid)
+        return leaves, covered
+
     def record_turn_off(self, entity_id: str) -> None:
-        """Mark `entity_id` as recently turned off for Anti-Zombie protection."""
+        """Mark `entity_id` (and all nested member bulbs if zone_group) as recently turned off."""
         deadline = self._monotonic() + self._anti_zombie_window_s
         self._turn_off_lockouts[entity_id] = deadline
+        self._manual_dim_brightness.pop(entity_id, None)
+
+        entry = self._lights.get(entity_id)
+        if entry is not None and entry[0].is_zone_group:
+            _leaves, covered = self._expand_zone_group_tree(entry[0])
+            for member_eid in covered:
+                self._turn_off_lockouts[member_eid] = deadline
+                self._manual_dim_brightness.pop(member_eid, None)
+
+        if self._mode == RoomMode.MANUAL_DIM and not self._manual_dim_brightness:
+            self._mode = RoomMode.AUTO
+            self._notify_listeners()
+
         _LOGGER.debug(
             "Room '%s': anti-zombie lockout set for %s (%.1fs)",
             self.room_id,
@@ -162,9 +243,57 @@ class RoomController:
         if self._all_lights_effectively_off():
             self._schedule_auto_reset()
 
+    def record_internal_turn_on(self, entity_id: str) -> None:
+        """Record a recent ZoneLight-initiated turn-on so external sync does not double-fire."""
+        deadline = self._monotonic() + 3.0
+        self._internal_turn_on_ts[entity_id] = deadline
+        entry = self._lights.get(entity_id)
+        if entry is not None and entry[0].is_zone_group:
+            _leaves, covered = self._expand_zone_group_tree(entry[0])
+            for member_eid in covered:
+                self._internal_turn_on_ts[member_eid] = deadline
+
+    def _is_recent_internal_turn_on(self, entity_id: str) -> bool:
+        deadline = self._internal_turn_on_ts.get(entity_id)
+        if deadline is None:
+            return False
+        if self._monotonic() < deadline:
+            return True
+        self._internal_turn_on_ts.pop(entity_id, None)
+        return False
+
+    def record_manual_dim(self, entity_id: str, brightness: int) -> None:
+        """Lock user-adjusted brightness for `entity_id` (RoomMode.MANUAL_DIM)."""
+        clamped = max(1, min(255, int(brightness)))
+        self._manual_dim_brightness[entity_id] = clamped
+        entry = self._lights.get(entity_id)
+        if entry is not None and entry[0].is_zone_group:
+            _leaves, covered = self._expand_zone_group_tree(entry[0])
+            for member_eid in covered:
+                self._manual_dim_brightness[member_eid] = clamped
+        if self._mode == RoomMode.AUTO:
+            self._mode = RoomMode.MANUAL_DIM
+            self._notify_listeners()
+
+    def clear_manual_dim(self, entity_id: str) -> None:
+        """Clear locked brightness for `entity_id`."""
+        self._manual_dim_brightness.pop(entity_id, None)
+        if self._mode == RoomMode.MANUAL_DIM and not self._manual_dim_brightness:
+            self._mode = RoomMode.AUTO
+            self._notify_listeners()
+
+    def get_locked_brightness(self, entity_id: str) -> int | None:
+        """Return locked brightness for `entity_id` if manually dimmed, else None."""
+        return self._manual_dim_brightness.get(entity_id)
+
     def clear_turn_off_lockout(self, entity_id: str) -> None:
-        """Clear Anti-Zombie lockout when a light is intentionally turned ON."""
+        """Clear Anti-Zombie lockout when a light or group is intentionally turned ON."""
         self._turn_off_lockouts.pop(entity_id, None)
+        entry = self._lights.get(entity_id)
+        if entry is not None and entry[0].is_zone_group:
+            _leaves, covered = self._expand_zone_group_tree(entry[0])
+            for member_eid in covered:
+                self._turn_off_lockouts.pop(member_eid, None)
         self._cancel_auto_reset_timer()
 
     def is_in_lockout(self, entity_id: str) -> bool:
@@ -195,21 +324,26 @@ class RoomController:
             self._auto_reset_task.cancel()
         self._auto_reset_task = None
 
-    def _schedule_auto_reset(self) -> None:
-        """Schedule auto-reset from PHASE_OVERRIDE -> AUTO after anti-zombie debounce."""
+    def _schedule_auto_reset(
+        self, *, delay_s: float | None = None, reason: str = "anti_zombie"
+    ) -> None:
+        """Schedule auto-reset from PHASE_OVERRIDE -> AUTO after `delay_s` seconds."""
         if self._mode == RoomMode.AUTO:
             return
+        wait_s = self._anti_zombie_window_s if delay_s is None else max(0.0, delay_s)
         self._cancel_auto_reset_timer()
 
         async def _delayed_reset() -> None:
             try:
-                if self._anti_zombie_window_s > 0:
-                    await asyncio.sleep(self._anti_zombie_window_s)
+                if wait_s > 0:
+                    await asyncio.sleep(wait_s)
                 if self._all_lights_effectively_off() and self._mode != RoomMode.AUTO:
                     _LOGGER.debug(
-                        "Room '%s': all lights remained off past anti-zombie window; "
+                        "Room '%s': all lights remained off (%s, %.1fs); "
                         "auto-resetting to AUTO",
                         self.room_id,
+                        reason,
+                        wait_s,
                     )
                     self._mode = RoomMode.AUTO
                     self._override_phase_id = None
@@ -222,7 +356,7 @@ class RoomController:
         )
 
     def _handle_light_state_change(self, entity_id: str, new_state: str | None) -> None:
-        """Process physical light state transitions with Anti-Zombie filtering."""
+        """Process physical light state transitions with Anti-Zombie & external sync."""
         if new_state == STATE_ON:
             if self.is_in_lockout(entity_id):
                 _LOGGER.debug(
@@ -233,32 +367,70 @@ class RoomController:
                 return
             # Legitimate ON event cancels any pending auto-reset
             self._cancel_auto_reset_timer()
+            # Optional external turn-on sync (e.g. power restore unavailable -> on)
+            if self._sync_on_external_turn_on and not self._is_recent_internal_turn_on(
+                entity_id
+            ):
+                entry = self._lights.get(entity_id)
+                if entry is not None and not entry[0].is_zone_group:
+                    self._hass.async_create_task(
+                        self.async_sync_single_light(entity_id)
+                    )
         else:
+            self.clear_manual_dim(entity_id)
             if self._all_lights_effectively_off():
                 self._schedule_auto_reset()
+
+    async def async_sync_single_light(
+        self, entity_id: str, *, priority: int = CommandPriority.NORMAL
+    ) -> None:
+        """Sync a single light to the room's active circadian phase."""
+        entry = self._lights.get(entity_id)
+        if entry is None or not self._is_light_effectively_on(entity_id):
+            return
+        light_cfg, driver = entry
+        locked_b = self._manual_dim_brightness.get(entity_id)
+        overrides = {ATTR_BRIGHTNESS: locked_b} if locked_b is not None else None
+        await driver.async_apply_context(
+            light_cfg, self.effective_context, priority=priority, overrides=overrides
+        )
 
     async def async_handle_global_context(self, context: LightStateContext) -> None:
         """Receive a new LightStateContext from Layer 1 Time Engine."""
         prev_phase = self._global_context.phase_id
         self._global_context = context
 
-        if self._mode == RoomMode.AUTO and context.phase_id != prev_phase:
+        if self._mode in (RoomMode.AUTO, RoomMode.MANUAL_DIM) and context.phase_id != prev_phase:
             _LOGGER.debug(
-                "Room '%s': global phase transition %s -> %s (syncing active lights)",
+                "Room '%s': global phase transition %s -> %s (mode=%s, syncing active lights)",
                 self.room_id,
                 prev_phase,
                 context.phase_id,
+                self._mode,
             )
             await self.async_sync_active_lights(priority=CommandPriority.NORMAL)
             self._notify_listeners()
 
     async def async_set_phase(self, phase_id: str) -> None:
-        """Manually select a phase for this room, entering PHASE_OVERRIDE."""
+        """Manually select a phase for this room, entering PHASE_OVERRIDE.
+
+        If all lights in the room are currently OFF and `preset_override_timeout_s > 0`,
+        starts a preset timeout that resets PHASE_OVERRIDE back to AUTO if no light is
+        turned on before the timeout expires.
+        """
         if phase_id not in self._registry:
             raise ValueError(f"Unknown phase_id '{phase_id}' not in PhaseRegistry")
         self._mode = RoomMode.PHASE_OVERRIDE
         self._override_phase_id = phase_id
-        await self.async_sync_active_lights(priority=CommandPriority.HIGH)
+        updated = await self.async_sync_active_lights(priority=CommandPriority.HIGH)
+        if not updated and self._all_lights_effectively_off():
+            if self._preset_override_timeout_s > 0:
+                self._schedule_auto_reset(
+                    delay_s=self._preset_override_timeout_s,
+                    reason="preset_override_timeout",
+                )
+        else:
+            self._cancel_auto_reset_timer()
         self._notify_listeners()
 
     async def async_next_phase(self) -> str:
@@ -274,8 +446,9 @@ class RoomController:
         return prev.phase_id
 
     async def async_reset_override(self) -> None:
-        """Clear manual override, return to AUTO, and sync active lights."""
+        """Clear manual override & manual dim locks, return to AUTO, and sync active lights."""
         self._cancel_auto_reset_timer()
+        self._manual_dim_brightness.clear()
         self._mode = RoomMode.AUTO
         self._override_phase_id = None
         await self.async_sync_active_lights(priority=CommandPriority.HIGH)
@@ -284,30 +457,125 @@ class RoomController:
     async def async_sync_active_lights(
         self, *, priority: int = CommandPriority.NORMAL
     ) -> list[str]:
-        """Update ONLY currently ON individual lights (never groups or off lights).
+        """3-pass Rule #3-safe phase sync supporting nested zone_groups & fixture_groups.
 
-        Returns the list of entity_ids that were queued for update.
+        Pass 1 (`zone_group`, largest-first): Resolves leaf members recursively. ONLY if
+            non-empty AND 100% of leaf members are ON (and outside lockout) AND none are
+            already handled, dispatches 1 single group command and marks all covered
+            descendants (sub-groups, fixture_groups, individuals) in `handled_entity_ids`.
+        Pass 2 (`fixture_group`): If not in `handled_entity_ids`, ON, and outside lockout,
+            dispatches 1 single group command for the multi-bulb luminaire.
+        Pass 3 (`individual`): Updates remaining ON individual lights not in
+            `handled_entity_ids` and outside lockout.
+
+        Returns the list of entity_ids queued for update.
         """
         context = self.effective_context
+        handled_entity_ids: set[str] = set()
         updated: list[str] = []
+
+        # Pass 1: Composite zone groups sorted largest-first (supports nested zone_groups!)
+        zone_candidates: list[
+            tuple[int, str, LightConfig, BaseOutputDriver, list[str], set[str]]
+        ] = []
+        for group_eid, (light_cfg, driver) in self._lights.items():
+            if not light_cfg.is_zone_group or self.is_in_lockout(group_eid):
+                continue
+            leaves, covered = self._expand_zone_group_tree(light_cfg)
+            if leaves:
+                zone_candidates.append(
+                    (len(leaves), group_eid, light_cfg, driver, leaves, covered)
+                )
+
+        zone_candidates.sort(key=lambda item: (item[0], len(item[5])), reverse=True)
+        for _size, group_eid, light_cfg, driver, leaves, covered in zone_candidates:
+            if group_eid in handled_entity_ids:
+                continue
+            if any(leaf in handled_entity_ids for leaf in leaves):
+                continue
+            # Do not coalesce into a group multicast if any member has a locked manual brightness
+            if any(leaf in self._manual_dim_brightness for leaf in leaves):
+                continue
+            if all(self._is_light_effectively_on(leaf) for leaf in leaves):
+                await driver.async_apply_context(light_cfg, context, priority=priority)
+                updated.append(group_eid)
+                handled_entity_ids.add(group_eid)
+                handled_entity_ids.update(covered)
+
+        # Pass 2: Multi-bulb fixtures / chandeliers not already handled by a parent zone_group
+        for fixture_eid, (light_cfg, driver) in self._lights.items():
+            if not light_cfg.is_fixture_group or fixture_eid in handled_entity_ids:
+                continue
+            if not self._is_light_effectively_on(fixture_eid):
+                continue
+            locked_b = self._manual_dim_brightness.get(fixture_eid)
+            overrides = {ATTR_BRIGHTNESS: locked_b} if locked_b is not None else None
+            await driver.async_apply_context(
+                light_cfg, context, priority=priority, overrides=overrides
+            )
+            updated.append(fixture_eid)
+            handled_entity_ids.add(fixture_eid)
+
+        # Pass 3: Individual lights not already handled by a zone_group command
         for entity_id, (light_cfg, driver) in self._lights.items():
+            if light_cfg.is_group or entity_id in handled_entity_ids:
+                continue
             if not self._is_light_effectively_on(entity_id):
                 continue
-            await driver.async_apply_context(light_cfg, context, priority=priority)
+            locked_b = self._manual_dim_brightness.get(entity_id)
+            overrides = {ATTR_BRIGHTNESS: locked_b} if locked_b is not None else None
+            await driver.async_apply_context(
+                light_cfg, context, priority=priority, overrides=overrides
+            )
             updated.append(entity_id)
+
         return updated
 
     async def async_toggle_room(self) -> None:
-        """Toggle the entire room: turn OFF if any light is on, else turn ON into target phase."""
+        """Toggle the entire room using largest-first zone_group coalescing (zero duplicates)."""
         any_on = any(self._is_light_effectively_on(eid) for eid in self._lights)
+        covered: set[str] = set()
+
+        # Sort zone_groups largest-first so a parent group covers nested sub-groups & bulbs
+        zone_groups: list[tuple[int, str, LightConfig, BaseOutputDriver, set[str]]] = []
+        for entity_id, (light_cfg, driver) in self._lights.items():
+            if light_cfg.is_zone_group:
+                leaves, tree_covered = self._expand_zone_group_tree(light_cfg)
+                zone_groups.append(
+                    (len(leaves), entity_id, light_cfg, driver, tree_covered)
+                )
+        zone_groups.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+
         if any_on:
+            for _size, entity_id, light_cfg, driver, tree_covered in zone_groups:
+                if entity_id in covered:
+                    continue
+                self.record_turn_off(entity_id)
+                await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
+                covered.add(entity_id)
+                covered.update(tree_covered)
             for entity_id, (light_cfg, driver) in self._lights.items():
+                if entity_id in covered or light_cfg.is_zone_group:
+                    continue
                 self.record_turn_off(entity_id)
                 await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
         else:
             context = self.effective_context
-            for entity_id, (light_cfg, driver) in self._lights.items():
+            for _size, entity_id, light_cfg, driver, tree_covered in zone_groups:
+                if entity_id in covered:
+                    continue
                 self.clear_turn_off_lockout(entity_id)
+                self.record_internal_turn_on(entity_id)
+                await driver.async_apply_context(
+                    light_cfg, context, priority=CommandPriority.HIGH
+                )
+                covered.add(entity_id)
+                covered.update(tree_covered)
+            for entity_id, (light_cfg, driver) in self._lights.items():
+                if entity_id in covered or light_cfg.is_zone_group:
+                    continue
+                self.clear_turn_off_lockout(entity_id)
+                self.record_internal_turn_on(entity_id)
                 await driver.async_apply_context(
                     light_cfg, context, priority=CommandPriority.HIGH
                 )

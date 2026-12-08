@@ -1,0 +1,317 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Nastavení ZoneLight",
+        "description": "Nakonfigurujte způsob výpočtu cirkadiánních fází a štítek pro Proxy světla určená pro Apple HomeKit.",
+        "data": {
+          "time_provider": "Časový engine (zdroj fází)",
+          "homekit_label": "Štítek pro HomeKit Proxy"
+        },
+        "data_description": {
+          "time_provider": "Určuje, podle čeho se během dne přepínají světelné fáze (výška slunce, pevný rozvrh nebo kombinace).",
+          "homekit_label": "Štítek v Home Assistantu automaticky přiřazovaný každému Proxy světlu pro snadné přidání do HomeKit Bridge. Prázdné = vypnuto."
+        },
+        "sections": {
+          "advanced_settings": {
+            "name": "Pokročilé nastavení",
+            "description": "Ochrana Zigbee sítě proti zahlcení, Anti-Zombie okno po vypnutí, Zigbee2MQTT topic a Dry-Run režim.",
+            "data": {
+              "queue_delay_ms": "Rozestup Zigbee fronty (ms)",
+              "anti_zombie_window_s": "Anti-Zombie ochrana po vypnutí (s)",
+              "preset_override_timeout_s": "Časovač předvolby fáze při zhasnutých světlech (s)",
+              "sync_on_external_turn_on": "Automaticky dorovnat při externím zapnutí (např. po výpadku proudu)",
+              "z2m_base_topic": "Základní topic Zigbee2MQTT",
+              "dry_run": "Testovací režim (Dry-Run)"
+            },
+            "data_description": {
+              "queue_delay_ms": "Minimální pauza mezi Zigbee/MQTT příkazy (doporučeno 300–500 ms), zabraňuje zahlcení koordinátoru.",
+              "anti_zombie_window_s": "Ochranné okno po vypnutí světla. Ignoruje opožděná Zigbee hlášení a po uplynutí automaticky resetuje ruční přepis na AUTO.",
+              "preset_override_timeout_s": "Pokud změníte fázi místnosti při zhasnutých světlech a během tohoto času žádné světlo nerozsvítíte, ruční přepis se sám vypne zpět na AUTO (výchozí: 300 s = 5 min; 0 = vypnuto).",
+              "sync_on_external_turn_on": "Pokud je zapnuto, automaticky aplikuje aktuální fázi při externím zapnutí fyzické žárovky (např. po výpadku proudu nebo mimo Proxy).",
+              "z2m_base_topic": "Kořenový MQTT topic nastavený v Zigbee2MQTT (výchozí: zigbee2mqtt).",
+              "dry_run": "Všechny příkazy se pouze zapíší do logu, nic se neposílá na reálná světla ani do MQTT."
+            }
+          }
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Povolena je pouze jedna instance hubu ZoneLight."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Konfigurace ZoneLight",
+        "description": "Spravujte cirkadiánní místnosti, Proxy světla bez probliknutí, fyzické vypínače a hardwarové scény Zigbee2MQTT.",
+        "menu_options": {
+          "global_settings": "Globální nastavení",
+          "add_room": "Přidat místnost",
+          "add_light": "Přidat Proxy světlo",
+          "add_switch": "Přidat fyzický vypínač",
+          "configure_phases": "Upravit jas a Kelviny fází",
+          "configure_schedule": "Nastavit rozvrh (Fixed / Hybrid)",
+          "calibrate_select_light": "Průvodce kalibrací scén (Z2M)",
+          "manage_items": "Správa / Úprava / Smazání místností, světel a vypínačů"
+        }
+      },
+      "global_settings": {
+        "title": "Globální nastavení",
+        "description": "Upravte globální časový engine, štítek pro HomeKit a pokročilé parametry Zigbee fronty.",
+        "data": {
+          "time_provider": "Časový engine (zdroj fází)",
+          "homekit_label": "Štítek pro HomeKit Proxy"
+        },
+        "data_description": {
+          "time_provider": "Určuje, podle čeho se během dne přepínají světelné fáze (výška slunce, pevný rozvrh nebo kombinace).",
+          "homekit_label": "Štítek v Home Assistantu automaticky přiřazovaný každému Proxy světlu pro snadné přidání do HomeKit Bridge."
+        },
+        "sections": {
+          "advanced_settings": {
+            "name": "Pokročilé nastavení",
+            "description": "Ochrana Zigbee sítě proti zahlcení, Anti-Zombie okno po vypnutí, Zigbee2MQTT topic a Dry-Run režim.",
+            "data": {
+              "queue_delay_ms": "Rozestup Zigbee fronty (ms)",
+              "anti_zombie_window_s": "Anti-Zombie ochrana po vypnutí (s)",
+              "preset_override_timeout_s": "Časovač předvolby fáze při zhasnutých světlech (s)",
+              "sync_on_external_turn_on": "Automaticky dorovnat při externím zapnutí (např. po výpadku proudu)",
+              "z2m_base_topic": "Základní topic Zigbee2MQTT",
+              "dry_run": "Testovací režim (Dry-Run)"
+            },
+            "data_description": {
+              "queue_delay_ms": "Minimální pauza mezi Zigbee/MQTT příkazy (doporučeno 300–500 ms), zabraňuje zahlcení koordinátoru.",
+              "anti_zombie_window_s": "Ochranné okno po vypnutí světla. Ignoruje opožděná Zigbee hlášení a po uplynutí automaticky resetuje ruční přepis na AUTO.",
+              "preset_override_timeout_s": "Pokud změníte fázi místnosti při zhasnutých světlech a během tohoto času žádné světlo nerozsvítíte, ruční přepis se sám vypne zpět na AUTO (výchozí: 300 s = 5 min; 0 = vypnuto).",
+              "sync_on_external_turn_on": "Pokud je zapnuto, automaticky aplikuje aktuální fázi při externím zapnutí fyzické žárovky (např. po výpadku proudu nebo mimo Proxy).",
+              "z2m_base_topic": "Kořenový MQTT topic nastavený v Zigbee2MQTT (výchozí: zigbee2mqtt).",
+              "dry_run": "Všechny příkazy se pouze zapíší do logu, nic se neposílá na reálná světla ani do MQTT."
+            }
+          }
+        }
+      },
+      "add_room": {
+        "title": "Přidat místnost",
+        "description": "Vytvoří zařízení místnosti s vlastním výběrem fáze, přepínačem ručního přepisu a tlačítky Další / Předchozí fáze.",
+        "data": {
+          "name": "Název místnosti"
+        },
+        "data_description": {
+          "name": "Srozumitelný název místnosti (např. Obývák, Ložnice)."
+        }
+      },
+      "add_light": {
+        "title": "Přidat Proxy světlo (Krok 1)",
+        "description": "Zabalí jednotlivou fyzickou žárovku nebo Zigbee2MQTT/HA skupinu světel do Proxy entity bez probliknutí.",
+        "data": {
+          "room_id": "Místnost",
+          "entity_id": "Entita světla",
+          "name": "Název Proxy světla (volitelné)",
+          "light_role": "Role světla",
+          "driver_type": "Výstupní ovladač",
+          "capability_override": "Schopnosti světla"
+        },
+        "data_description": {
+          "room_id": "Místnost, jejíž fázi a ruční přepis bude světlo sledovat.",
+          "entity_id": "Vyberte jednotlivou žárovku nebo Zigbee2MQTT/HA skupinu světel (Proxy světla ZoneLight nelze vnořovat).",
+          "name": "Volitelný vlastní název. Pokud zůstane prázdný, převezme se z fyzického světla.",
+          "light_role": "Zvolte Jednotlivé světlo pro samostatnou žárovku, nebo Z2M skupina pro okamžité skupinové zapnutí a chytré přechody fází při 100 % zapnutých členech.",
+          "driver_type": "ParameterDriver funguje s každou žárovkou; SceneDriver využívá hardwarové Z2M scény bez probliknutí.",
+          "capability_override": "Výchozí je autodetekce z fyzické žárovky. Změňte jen pokud žárovka špatně hlásí podporované režimy."
+        }
+      },
+      "add_light_details": {
+        "title": "Detail skupiny a Zigbee2MQTT pro {light_name} (Krok 2)",
+        "description": "Nastavte parametry Zigbee2MQTT scén a/nebo konkrétní členské žárovky patřící do této složené skupiny.",
+        "data": {
+          "z2m_friendly_name": "Zigbee2MQTT Friendly Name",
+          "fallback_to_params": "Použít ParameterDriver, pokud fáze není zkalibrovaná",
+          "member_entity_ids": "Členská světla skupiny"
+        },
+        "data_description": {
+          "z2m_friendly_name": "Pokud je dostupný v HA Device Registry, předvyplní se automaticky. Musí odpovídat názvu zařízení nebo skupiny v Zigbee2MQTT.",
+          "fallback_to_params": "Pokud je zapnuto, nezkalibrovaná fáze pošle jas a Kelviny přes ParameterDriver. Jinak se vyvolá nejbližší zkalibrovaná Z2M scéna.",
+          "member_entity_ids": "Vyberte jednotlivé fyzické žárovky patřící do této složené skupiny, aby se více skupin v jedné místnosti při změně fáze vzájemně neovlivňovalo."
+        }
+      },
+      "add_switch": {
+        "title": "Přidat fyzický vypínač (Krok 1)",
+        "description": "Propojí fyzický vypínač nebo ovladač s místností (1× stisk = přepnutí, 2× stisk = další fáze) bez nutnosti YAML.",
+        "data": {
+          "room_id": "Místnost",
+          "source_type": "Typ vstupního zdroje"
+        },
+        "data_description": {
+          "room_id": "Místnost, kterou bude tento vypínač ovládat.",
+          "source_type": "Zvolte, jakým způsobem Home Assistant přijímá události z tohoto vypínače."
+        }
+      },
+      "add_switch_details": {
+        "title": "Detail připojení vypínače (Krok 2)",
+        "description": "Vyberte entitu vypínače nebo MQTT topic a případně omezte 1× stisk jen na jedno konkrétní světlo.",
+        "data": {
+          "entity_id": "Entita vypínače",
+          "mqtt_topic": "MQTT action topic",
+          "target_light_entity_id": "Cíl pro 1× stisk"
+        },
+        "data_description": {
+          "entity_id": "Entita v HA, která hlásí stisky tlačítek (single, double, hold, release).",
+          "mqtt_topic": "Celý MQTT topic publikující akce vypínače (např. zigbee2mqtt/obyvak_vypinac/action).",
+          "target_light_entity_id": "Ponechte Celá místnost pro přepínání všech světel, nebo vyberte jedno konkrétní Proxy světlo."
+        }
+      },
+      "configure_phases": {
+        "title": "Upravit výchozí hodnoty fází — Výběr fáze",
+        "description": "Vyberte registrovanou fázi pro úpravu jejího výchozího jasu a teploty chromatičnosti.",
+        "data": {
+          "phase_id": "Fáze"
+        }
+      },
+      "edit_phase": {
+        "title": "Úprava fáze: {phase_name}",
+        "description": "Nastavte výchozí jas (%) a teplotu bílé (K) pro ParameterDriver a náhled v průvodci kalibrací.",
+        "data": {
+          "default_brightness_pct": "Výchozí jas (%)",
+          "default_color_temp_kelvin": "Výchozí teplota bílé (K)"
+        },
+        "data_description": {
+          "default_brightness_pct": "Procento jasu (1–100 %) použité během této fáze.",
+          "default_color_temp_kelvin": "Teplota v Kelvinech (1800–6500 K), automaticky omezená na rozsah každé žárovky."
+        }
+      },
+      "configure_schedule": {
+        "title": "Nastavení rozvrhu / časových limitů",
+        "description": "Nastavte časy přechodů pro všední dny/víkendy (Fixed) nebo nejdřívější/nejpozdější hranice pro slunce (Hybrid).",
+        "data": {
+          "earliest_day_start": "Nejdřívější začátek rána",
+          "latest_day_start": "Nejpozdější začátek rána",
+          "earliest_evening_start": "Nejdřívější začátek soumraku",
+          "latest_evening_start": "Nejpozdější začátek soumraku",
+          "night_start": "Začátek noci"
+        }
+      },
+      "manage_items": {
+        "title": "Správa / Úprava / Smazání položek",
+        "description": "Upravte existující Proxy světla nebo odeberte místnosti, světla či vypínače. Smazání zároveň uklidí osiřelé entity a zařízení z registrů HA.",
+        "menu_options": {
+          "edit_light": "Upravit Proxy světlo",
+          "delete_room": "Smazat místnost",
+          "delete_light": "Smazat Proxy světlo",
+          "delete_switch": "Smazat fyzický vypínač"
+        }
+      },
+      "edit_light": {
+        "title": "Upravit Proxy světlo — Výběr světla",
+        "description": "Vyberte existující Proxy světlo pro úpravu místnosti, role, ovladače, Z2M nastavení nebo členů skupiny.",
+        "data": {
+          "entity_id": "Proxy světlo k úpravě"
+        }
+      },
+      "edit_light_form": {
+        "title": "Úprava Proxy světla: {light_name}",
+        "description": "Upravte přiřazení místnosti, roli (jednotlivá žárovka / lustr / složená skupina), výstupní ovladač nebo schopnosti.",
+        "data": {
+          "room_id": "Místnost",
+          "name": "Název Proxy světla",
+          "light_role": "Role světla",
+          "driver_type": "Výstupní ovladač",
+          "capability_override": "Schopnosti světla"
+        }
+      },
+      "delete_room": {
+        "title": "Smazat místnost",
+        "description": "Smazání místnosti odstraní její zařízení, všechny řídicí entity místnosti i všechna přiřazená Proxy světla a vypínače.",
+        "data": {
+          "room_id": "Místnost ke smazání"
+        }
+      },
+      "delete_light": {
+        "title": "Smazat Proxy světlo",
+        "description": "Odebere Proxy světlo z konfigurace a odstraní jeho osiřelou Proxy entitu z registru entit HA.",
+        "data": {
+          "entity_id": "Proxy světlo ke smazání"
+        }
+      },
+      "delete_switch": {
+        "title": "Smazat fyzický vypínač",
+        "description": "Odpojí adaptér fyzického vypínače ze ZoneLight.",
+        "data": {
+          "switch_id": "Vypínač ke smazání"
+        }
+      },
+      "calibrate_select_light": {
+        "title": "Průvodce kalibrací scén — Výběr světla",
+        "description": "Vyberte světlo v režimu SceneDriver pro uložení hardwarových scén Zigbee2MQTT pro všechny registrované fáze.",
+        "data": {
+          "entity_id": "Světlo ke kalibraci"
+        },
+        "data_description": {
+          "entity_id": "Zobrazují se pouze světla nastavená v režimu SceneDriver."
+        }
+      },
+      "calibrate_phase": {
+        "title": "Kalibrace fáze: {phase_name}",
+        "description": "Světlo **{light_name}** bylo nastaveno na výchozí náhled ({brightness_pct} %, {color_temp_kelvin} K). Pokud chcete, dolaďte ho ručně v HA nebo HomeKitu a poté zvolte Potvrdit a uložit pro zapsání Z2M scény ID {z2m_scene_id} na topic `{z2m_topic}`.",
+        "data": {
+          "action": "Akce kalibrace"
+        },
+        "data_description": {
+          "action": "Potvrdit a uložit zapíše aktuální stav žárovky do paměti Z2M; Přeskočit posune průvodce na další fázi."
+        }
+      }
+    },
+    "error": {
+      "no_rooms": "Nejprve vytvořte alespoň jednu místnost.",
+      "no_lights": "Aktuálně nejsou nastavena žádná Proxy světla.",
+      "no_switches": "Aktuálně nejsou nastaveny žádné fyzické vypínače.",
+      "no_scene_lights": "Žádné světlo v režimu SceneDriver není dostupné ke kalibraci.",
+      "z2m_name_missing": "Nepodařilo se zjistit Zigbee2MQTT friendly_name pro toto světlo.",
+      "group_not_allowed": "Skupiny světel nejsou povoleny — přidejte jednotlivá fyzická světla.",
+      "proxy_not_allowed": "Nelze zabalit ZoneLight Proxy světlo do dalšího Proxy světla."
+    }
+  },
+  "selector": {
+    "time_provider": {
+      "options": {
+        "astronomical": "Astronomický (výška a pohyb slunce)",
+        "fixed": "Pevný rozvrh (všední dny / víkendy)",
+        "hybrid": "Hybridní (slunce omezené nejdřívějším/nejpozdějším časem)"
+      }
+    },
+    "driver_type": {
+      "options": {
+        "parameter": "ParameterDriver — Univerzální (jas a Kelviny)",
+        "scene": "SceneDriver — Hardwarové scény Zigbee2MQTT (bez probliknutí)"
+      }
+    },
+    "light_role": {
+      "options": {
+        "individual": "Jednotlivá žárovka — samostatné světlo",
+        "fixture_group": "Vícežárovkové svítidlo / lustr — Z2M skupina jako jedno svítidlo",
+        "zone_group": "Složená skupina — sdružuje více samostatných světel v místnosti"
+      }
+    },
+    "capability_override": {
+      "options": {
+        "auto": "Autodetekce z fyzického světla (Doporučeno)",
+        "onoff": "Pouze zapnout / vypnout",
+        "brightness": "Stmívatelné (pouze jas)",
+        "color_temp": "Teplota bílé (jas + Kelviny)",
+        "color": "Plnobarevné (jas + Kelviny + barvy)"
+      }
+    },
+    "switch_source_type": {
+      "options": {
+        "event": "Entita Event v HA (Z2M event.*)",
+        "sensor": "Senzor / Binární senzor / Input Select",
+        "mqtt": "Přímý MQTT action topic (zigbee2mqtt/.../action)"
+      }
+    },
+    "calibration_action": {
+      "options": {
+        "confirm": "Potvrdit a uložit scénu do žárovky",
+        "skip": "Přeskočit tuto fázi"
+      }
+    }
+  }
+}

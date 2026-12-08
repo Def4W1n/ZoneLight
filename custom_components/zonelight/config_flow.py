@@ -1,16 +1,17 @@
-"""Config Flow and Options Flow (including Interactive Scene Calibration Wizard)."""
+"""Config Flow and Options Flow (including Manage/Delete & Z2M Scene Calibration Wizard)."""
 
 from __future__ import annotations
 
 import copy
-import re
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
-from homeassistant.helpers import entity_registry as er, selector
+from homeassistant.data_entry_flow import section
+from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
+from homeassistant.util import slugify as ha_slugify
 
 from .const import (
     CAPABILITY_BRIGHTNESS,
@@ -24,10 +25,15 @@ from .const import (
     CONF_DRY_RUN,
     CONF_ENTITY_ID,
     CONF_FALLBACK_TO_PARAMS,
+    CONF_FIXED_SCHEDULE,
     CONF_HOMEKIT_LABEL,
+    CONF_HYBRID_BOUNDS,
     CONF_LIGHT_NAME,
+    CONF_LIGHT_ROLE,
     CONF_LIGHTS,
+    CONF_MEMBER_ENTITY_IDS,
     CONF_PHASES,
+    CONF_PRESET_OVERRIDE_TIMEOUT_S,
     CONF_QUEUE_DELAY_MS,
     CONF_ROOM_ID,
     CONF_ROOM_NAME,
@@ -37,6 +43,7 @@ from .const import (
     CONF_SWITCH_MQTT_TOPIC,
     CONF_SWITCH_SOURCE_TYPE,
     CONF_SWITCHES,
+    CONF_SYNC_ON_EXTERNAL_TURN_ON,
     CONF_TARGET_LIGHT_ENTITY_ID,
     CONF_TIME_PROVIDER,
     CONF_Z2M_BASE_TOPIC,
@@ -44,7 +51,10 @@ from .const import (
     DEFAULT_ANTI_ZOMBIE_WINDOW_S,
     DEFAULT_DRY_RUN,
     DEFAULT_HOMEKIT_LABEL,
+    DEFAULT_LIGHT_ROLE,
+    DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
     DEFAULT_QUEUE_DELAY_MS,
+    DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
     DEFAULT_TIME_PROVIDER,
     DEFAULT_Z2M_BASE_TOPIC,
     DOMAIN,
@@ -53,6 +63,9 @@ from .const import (
     INPUT_SOURCE_EVENT,
     INPUT_SOURCE_MQTT,
     INPUT_SOURCE_SENSOR,
+    LIGHT_ROLE_FIXTURE_GROUP,
+    LIGHT_ROLE_INDIVIDUAL,
+    LIGHT_ROLE_ZONE_GROUP,
     MAX_QUEUE_DELAY_MS,
     MIN_QUEUE_DELAY_MS,
     TIME_PROVIDER_ASTRONOMICAL,
@@ -70,14 +83,68 @@ from .queue import ZigbeeCommandQueue
 
 CALIBRATION_ACTION_CONFIRM = "confirm"
 CALIBRATION_ACTION_SKIP = "skip"
+SECTION_ADVANCED = "advanced_settings"
 
 
 def _slugify(value: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
-    return slug or "item"
+    """Transliterate diacritics (e.g. Obývák -> obyvak) via HA's slugify."""
+    return ha_slugify(value.strip()) or "item"
+
+
+def _flatten_global_settings(user_input: dict[str, Any]) -> dict[str, Any]:
+    """Flatten nested `advanced_settings` section into top-level config keys."""
+    flat: dict[str, Any] = {}
+    for key, val in user_input.items():
+        if key == SECTION_ADVANCED and isinstance(val, dict):
+            flat.update(val)
+        else:
+            flat[key] = val
+    return flat
 
 
 def _global_settings_schema(defaults: dict[str, Any]) -> vol.Schema:
+    advanced_schema = vol.Schema(
+        {
+            vol.Required(
+                CONF_QUEUE_DELAY_MS,
+                default=int(defaults.get(CONF_QUEUE_DELAY_MS, DEFAULT_QUEUE_DELAY_MS)),
+            ): vol.All(
+                vol.Coerce(int),
+                vol.Range(min=MIN_QUEUE_DELAY_MS, max=MAX_QUEUE_DELAY_MS),
+            ),
+            vol.Required(
+                CONF_ANTI_ZOMBIE_WINDOW_S,
+                default=float(
+                    defaults.get(CONF_ANTI_ZOMBIE_WINDOW_S, DEFAULT_ANTI_ZOMBIE_WINDOW_S)
+                ),
+            ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=30.0)),
+            vol.Required(
+                CONF_PRESET_OVERRIDE_TIMEOUT_S,
+                default=int(
+                    defaults.get(
+                        CONF_PRESET_OVERRIDE_TIMEOUT_S, DEFAULT_PRESET_OVERRIDE_TIMEOUT_S
+                    )
+                ),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
+            vol.Required(
+                CONF_SYNC_ON_EXTERNAL_TURN_ON,
+                default=bool(
+                    defaults.get(
+                        CONF_SYNC_ON_EXTERNAL_TURN_ON, DEFAULT_SYNC_ON_EXTERNAL_TURN_ON
+                    )
+                ),
+            ): bool,
+            vol.Required(
+                CONF_Z2M_BASE_TOPIC,
+                default=str(defaults.get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC)),
+            ): str,
+            vol.Required(
+                CONF_DRY_RUN,
+                default=bool(defaults.get(CONF_DRY_RUN, DEFAULT_DRY_RUN)),
+            ): bool,
+        }
+    )
+
     return vol.Schema(
         {
             vol.Required(
@@ -90,31 +157,17 @@ def _global_settings_schema(defaults: dict[str, Any]) -> vol.Schema:
                         TIME_PROVIDER_FIXED,
                         TIME_PROVIDER_HYBRID,
                     ],
+                    translation_key="time_provider",
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
             vol.Required(
-                CONF_QUEUE_DELAY_MS,
-                default=int(defaults.get(CONF_QUEUE_DELAY_MS, DEFAULT_QUEUE_DELAY_MS)),
-            ): vol.All(vol.Coerce(int), vol.Range(min=MIN_QUEUE_DELAY_MS, max=MAX_QUEUE_DELAY_MS)),
-            vol.Required(
-                CONF_ANTI_ZOMBIE_WINDOW_S,
-                default=float(
-                    defaults.get(CONF_ANTI_ZOMBIE_WINDOW_S, DEFAULT_ANTI_ZOMBIE_WINDOW_S)
-                ),
-            ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=30.0)),
-            vol.Required(
                 CONF_HOMEKIT_LABEL,
                 default=str(defaults.get(CONF_HOMEKIT_LABEL, DEFAULT_HOMEKIT_LABEL)),
             ): str,
-            vol.Required(
-                CONF_Z2M_BASE_TOPIC,
-                default=str(defaults.get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC)),
-            ): str,
-            vol.Required(
-                CONF_DRY_RUN,
-                default=bool(defaults.get(CONF_DRY_RUN, DEFAULT_DRY_RUN)),
-            ): bool,
+            vol.Required(SECTION_ADVANCED): section(
+                advanced_schema, {"collapsed": True}
+            ),
         }
     )
 
@@ -132,9 +185,10 @@ class ZoneLightConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         if user_input is not None:
+            flat_data = _flatten_global_settings(user_input)
             return self.async_create_entry(
                 title="ZoneLight",
-                data=user_input,
+                data=flat_data,
                 options={
                     CONF_ROOMS: [],
                     CONF_LIGHTS: [],
@@ -156,9 +210,16 @@ class ZoneLightConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ZoneLightOptionsFlow(OptionsFlow):
-    """Options Flow managing Rooms, Proxy Lights, Switches, and Z2M Scene Calibration."""
+    """Options Flow managing Rooms, Proxy Lights, Switches, Cleanup & Z2M Calibration."""
 
     def __init__(self) -> None:
+        # Two-step Add/Edit Light & Switch & Phase draft state
+        self._pending_light: dict[str, Any] | None = None
+        self._editing_light_entity_id: str | None = None
+        self._editing_phase_id: str | None = None
+        self._pending_switch_room_id: str | None = None
+        self._pending_switch_source_type: str | None = None
+
         # Calibration Wizard session state
         self._cal_light_entity_id: str | None = None
         self._cal_friendly_name: str | None = None
@@ -197,6 +258,49 @@ class ZoneLightOptionsFlow(OptionsFlow):
         q.start()
         return q, dry_run, True
 
+    def _remove_proxy_entity_from_registry(self, physical_entity_id: str) -> None:
+        """Remove a deleted Proxy Light's orphaned entry from HA's Entity Registry."""
+        ent_reg = er.async_get(self.hass)
+        safe_slug = physical_entity_id.replace(".", "_")
+        target_unique_id = f"{self.config_entry.entry_id}_proxy_{safe_slug}"
+        for ent_entry in list(ent_reg.entities.values()):
+            if (
+                ent_entry.config_entry_id == self.config_entry.entry_id
+                and ent_entry.unique_id == target_unique_id
+            ):
+                ent_reg.async_remove(ent_entry.entity_id)
+
+    def _remove_room_from_registries(
+        self, room_id: str, room_light_entity_ids: list[str]
+    ) -> None:
+        """Remove a deleted Room's orphaned entities and device from HA registries."""
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+        entry_id = self.config_entry.entry_id
+
+        # Remove all room entities (phase select, override switch, next/prev buttons)
+        room_prefix = f"{entry_id}_room_{room_id}_"
+        for ent_entry in list(ent_reg.entities.values()):
+            if (
+                ent_entry.config_entry_id == entry_id
+                and ent_entry.unique_id.startswith(room_prefix)
+            ):
+                ent_reg.async_remove(ent_entry.entity_id)
+
+        # Remove all proxy lights that belonged to this room
+        for physical_eid in room_light_entity_ids:
+            self._remove_proxy_entity_from_registry(physical_eid)
+
+        # Remove the Room device from Device Registry (scoped to this config entry)
+        room_identifier = (DOMAIN, f"{entry_id}_room_{room_id}")
+        for device in dr.async_entries_for_config_entry(dev_reg, entry_id):
+            if room_identifier in device.identifiers:
+                dev_reg.async_remove_device(device.id)
+
+    # ------------------------------------------------------------------
+    # Main Menu
+    # ------------------------------------------------------------------
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -209,9 +313,16 @@ class ZoneLightOptionsFlow(OptionsFlow):
                 "add_room",
                 "add_light",
                 "add_switch",
+                "configure_phases",
+                "configure_schedule",
                 "calibrate_select_light",
+                "manage_items",
             ],
         )
+
+    # ------------------------------------------------------------------
+    # Global Settings (with collapsible Advanced Settings section)
+    # ------------------------------------------------------------------
 
     async def async_step_global_settings(
         self, user_input: dict[str, Any] | None = None
@@ -219,13 +330,17 @@ class ZoneLightOptionsFlow(OptionsFlow):
         """Edit global ZoneLight settings."""
         if user_input is not None:
             opts = self._current_options_copy()
-            opts.update(user_input)
+            opts.update(_flatten_global_settings(user_input))
             return self.async_create_entry(title="", data=opts)
 
         return self.async_show_form(
             step_id="global_settings",
             data_schema=_global_settings_schema(self._merged_settings()),
         )
+
+    # ------------------------------------------------------------------
+    # Add Room
+    # ------------------------------------------------------------------
 
     async def async_step_add_room(
         self, user_input: dict[str, Any] | None = None
@@ -249,10 +364,14 @@ class ZoneLightOptionsFlow(OptionsFlow):
             data_schema=vol.Schema({vol.Required(CONF_ROOM_NAME): str}),
         )
 
+    # ------------------------------------------------------------------
+    # Two-Step Add Proxy Light (Step 1: Basic, Step 2: Z2M if SceneDriver)
+    # ------------------------------------------------------------------
+
     async def async_step_add_light(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Bind a physical light entity as a ZoneLight Proxy Light."""
+        """Step 1: Select room, physical light, driver mode, and optional capability override."""
         opts = self._current_options_copy()
         rooms: list[dict[str, Any]] = opts[CONF_ROOMS]
         if not rooms:
@@ -265,45 +384,56 @@ class ZoneLightOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             entity_id = str(user_input[CONF_ENTITY_ID])
-            # Guardrail (Rule 3): reject HA Light Group entities and ZoneLight's own proxies
+            # Prevent recursive proxy loops: block ZoneLight's own *_proxy entities,
+            # while allowing individual bulbs and HA/Z2M group light entities.
             ent_reg = er.async_get(self.hass)
             ent_entry = ent_reg.async_get(entity_id)
-            state = self.hass.states.get(entity_id)
             if ent_entry is not None and ent_entry.platform == DOMAIN:
                 errors[CONF_ENTITY_ID] = "proxy_not_allowed"
-            elif state is not None and isinstance(
-                state.attributes.get("entity_id"), (list, tuple)
-            ):
-                errors[CONF_ENTITY_ID] = "group_not_allowed"
 
             if not errors:
-                friendly_override = (
-                    str(user_input.get(CONF_Z2M_FRIENDLY_NAME, "")).strip() or None
-                )
-                cap_override = (
-                    str(user_input.get(CONF_CAPABILITY_OVERRIDE, "")).strip() or None
-                )
+                raw_cap = str(user_input.get(CONF_CAPABILITY_OVERRIDE, "auto")).strip()
+                cap_override = None if raw_cap in {"", "auto"} else raw_cap
                 display_name = (
                     str(user_input.get(CONF_LIGHT_NAME, "")).strip()
                     or entity_id.split(".", 1)[-1].replace("_", " ").title()
                 )
-                new_light: dict[str, Any] = {
+                driver_type = str(user_input[CONF_DRIVER_TYPE])
+                light_role = str(user_input.get(CONF_LIGHT_ROLE, DEFAULT_LIGHT_ROLE))
+                existing_light = next(
+                    (lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ENTITY_ID) == entity_id),
+                    {},
+                )
+                draft: dict[str, Any] = {
                     CONF_ROOM_ID: str(user_input[CONF_ROOM_ID]),
                     CONF_ENTITY_ID: entity_id,
                     CONF_LIGHT_NAME: display_name,
-                    CONF_DRIVER_TYPE: str(user_input[CONF_DRIVER_TYPE]),
-                    CONF_Z2M_FRIENDLY_NAME: friendly_override,
+                    CONF_LIGHT_ROLE: light_role,
+                    CONF_MEMBER_ENTITY_IDS: list(
+                        existing_light.get(CONF_MEMBER_ENTITY_IDS, [])
+                    ),
+                    CONF_DRIVER_TYPE: driver_type,
+                    CONF_Z2M_FRIENDLY_NAME: existing_light.get(CONF_Z2M_FRIENDLY_NAME),
                     CONF_CAPABILITY_OVERRIDE: cap_override,
                     CONF_FALLBACK_TO_PARAMS: bool(
-                        user_input.get(CONF_FALLBACK_TO_PARAMS, True)
+                        existing_light.get(CONF_FALLBACK_TO_PARAMS, True)
                     ),
-                    CONF_CALIBRATED_SCENES: {},
+                    CONF_CALIBRATED_SCENES: dict(
+                        existing_light.get(CONF_CALIBRATED_SCENES, {})
+                    ),
                 }
-                # Replace if entity_id already configured
+
+                if driver_type == DRIVER_SCENE or light_role in (
+                    LIGHT_ROLE_FIXTURE_GROUP,
+                    LIGHT_ROLE_ZONE_GROUP,
+                ):
+                    self._pending_light = draft
+                    return await self.async_step_add_light_details()
+
                 opts[CONF_LIGHTS] = [
                     lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ENTITY_ID) != entity_id
                 ]
-                opts[CONF_LIGHTS].append(new_light)
+                opts[CONF_LIGHTS].append(draft)
                 return self.async_create_entry(title="", data=opts)
 
         room_options = [
@@ -320,35 +450,131 @@ class ZoneLightOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(CONF_LIGHT_NAME, default=""): str,
                 vol.Required(
+                    CONF_LIGHT_ROLE, default=DEFAULT_LIGHT_ROLE
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            LIGHT_ROLE_INDIVIDUAL,
+                            LIGHT_ROLE_FIXTURE_GROUP,
+                            LIGHT_ROLE_ZONE_GROUP,
+                        ],
+                        translation_key="light_role",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
                     CONF_DRIVER_TYPE, default=DRIVER_PARAMETER
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
-                        options=[DRIVER_PARAMETER, DRIVER_SCENE]
+                        options=[DRIVER_PARAMETER, DRIVER_SCENE],
+                        translation_key="driver_type",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Optional(CONF_Z2M_FRIENDLY_NAME, default=""): str,
-                vol.Optional(CONF_CAPABILITY_OVERRIDE, default=""): selector.SelectSelector(
+                vol.Optional(
+                    CONF_CAPABILITY_OVERRIDE, default="auto"
+                ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=[
-                            "",
+                            "auto",
                             CAPABILITY_ONOFF,
                             CAPABILITY_BRIGHTNESS,
                             CAPABILITY_COLOR_TEMP,
                             CAPABILITY_COLOR,
-                        ]
+                        ],
+                        translation_key="capability_override",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Optional(CONF_FALLBACK_TO_PARAMS, default=True): bool,
             }
         )
         return self.async_show_form(
             step_id="add_light", data_schema=schema, errors=errors
         )
 
+    async def async_step_add_light_details(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2: Configure Z2M settings (SceneDriver) and/or explicit members (zone_group)."""
+        assert self._pending_light is not None
+        draft = self._pending_light
+        entity_id = str(draft[CONF_ENTITY_ID])
+        driver_type = str(draft[CONF_DRIVER_TYPE])
+        light_role = str(draft[CONF_LIGHT_ROLE])
+
+        if user_input is not None:
+            opts = self._current_options_copy()
+            if driver_type == DRIVER_SCENE:
+                draft[CONF_Z2M_FRIENDLY_NAME] = (
+                    str(user_input.get(CONF_Z2M_FRIENDLY_NAME, "")).strip() or None
+                )
+                draft[CONF_FALLBACK_TO_PARAMS] = bool(
+                    user_input.get(CONF_FALLBACK_TO_PARAMS, True)
+                )
+            if light_role == LIGHT_ROLE_ZONE_GROUP:
+                raw_members = user_input.get(CONF_MEMBER_ENTITY_IDS) or []
+                draft[CONF_MEMBER_ENTITY_IDS] = [
+                    str(m) for m in raw_members if str(m) != entity_id
+                ]
+            else:
+                draft[CONF_MEMBER_ENTITY_IDS] = []
+
+            opts[CONF_LIGHTS] = [
+                lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ENTITY_ID) != entity_id
+            ]
+            opts[CONF_LIGHTS].append(draft)
+            self._pending_light = None
+            return self.async_create_entry(title="", data=opts)
+
+        fields: dict[Any, Any] = {}
+        if driver_type == DRIVER_SCENE:
+            detected_name = (
+                resolve_z2m_friendly_name(
+                    self.hass, entity_id, draft.get(CONF_Z2M_FRIENDLY_NAME)
+                )
+                or ""
+            )
+            fields[vol.Optional(CONF_Z2M_FRIENDLY_NAME, default=detected_name)] = str
+            fields[
+                vol.Optional(
+                    CONF_FALLBACK_TO_PARAMS,
+                    default=bool(draft.get(CONF_FALLBACK_TO_PARAMS, True)),
+                )
+            ] = bool
+
+        if light_role == LIGHT_ROLE_ZONE_GROUP:
+            default_members = list(draft.get(CONF_MEMBER_ENTITY_IDS, []))
+            fields[
+                vol.Optional(CONF_MEMBER_ENTITY_IDS, default=default_members)
+            ] = selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="light", multiple=True)
+            )
+
+        # If fixture_group + ParameterDriver has no extra fields, save directly!
+        if not fields:
+            opts = self._current_options_copy()
+            draft[CONF_MEMBER_ENTITY_IDS] = []
+            opts[CONF_LIGHTS] = [
+                lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ENTITY_ID) != entity_id
+            ]
+            opts[CONF_LIGHTS].append(draft)
+            self._pending_light = None
+            return self.async_create_entry(title="", data=opts)
+
+        return self.async_show_form(
+            step_id="add_light_details",
+            data_schema=vol.Schema(fields),
+            description_placeholders={"light_name": str(draft[CONF_LIGHT_NAME])},
+        )
+
+    # ------------------------------------------------------------------
+    # Two-Step Add Switch Adapter (Step 1: Room + Source, Step 2: Relevant Fields)
+    # ------------------------------------------------------------------
+
     async def async_step_add_switch(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Bind a physical switch (event / MQTT / sensor) to a Room or Proxy Light."""
+        """Step 1: Select room and hardware input source type."""
         opts = self._current_options_copy()
         rooms: list[dict[str, Any]] = opts[CONF_ROOMS]
         if not rooms:
@@ -359,25 +585,9 @@ class ZoneLightOptionsFlow(OptionsFlow):
             )
 
         if user_input is not None:
-            room_id = str(user_input[CONF_ROOM_ID])
-            source_type = str(user_input[CONF_SWITCH_SOURCE_TYPE])
-            sw_entity = str(user_input.get(CONF_SWITCH_ENTITY_ID, "")).strip() or None
-            mqtt_topic = str(user_input.get(CONF_SWITCH_MQTT_TOPIC, "")).strip() or None
-            target_light = (
-                str(user_input.get(CONF_TARGET_LIGHT_ENTITY_ID, "")).strip() or None
-            )
-            sw_id = _slugify(f"{room_id}_{sw_entity or mqtt_topic or len(opts[CONF_SWITCHES])}")
-            opts[CONF_SWITCHES].append(
-                {
-                    CONF_SWITCH_ID: sw_id,
-                    CONF_ROOM_ID: room_id,
-                    CONF_SWITCH_SOURCE_TYPE: source_type,
-                    CONF_SWITCH_ENTITY_ID: sw_entity,
-                    CONF_SWITCH_MQTT_TOPIC: mqtt_topic,
-                    CONF_TARGET_LIGHT_ENTITY_ID: target_light,
-                }
-            )
-            return self.async_create_entry(title="", data=opts)
+            self._pending_switch_room_id = str(user_input[CONF_ROOM_ID])
+            self._pending_switch_source_type = str(user_input[CONF_SWITCH_SOURCE_TYPE])
+            return await self.async_step_add_switch_details()
 
         room_options = [
             selector.SelectOptionDict(value=r[CONF_ROOM_ID], label=r[CONF_ROOM_NAME])
@@ -394,17 +604,549 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     selector.SelectSelectorConfig(
                         options=[
                             INPUT_SOURCE_EVENT,
-                            INPUT_SOURCE_MQTT,
                             INPUT_SOURCE_SENSOR,
-                        ]
+                            INPUT_SOURCE_MQTT,
+                        ],
+                        translation_key="switch_source_type",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Optional(CONF_SWITCH_ENTITY_ID, default=""): str,
-                vol.Optional(CONF_SWITCH_MQTT_TOPIC, default=""): str,
-                vol.Optional(CONF_TARGET_LIGHT_ENTITY_ID, default=""): str,
             }
         )
         return self.async_show_form(step_id="add_switch", data_schema=schema)
+
+    async def async_step_add_switch_details(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2: Show only the relevant Entity Selector or MQTT topic + room lights."""
+        assert self._pending_switch_room_id is not None
+        assert self._pending_switch_source_type is not None
+
+        opts = self._current_options_copy()
+        room_id = self._pending_switch_room_id
+        source_type = self._pending_switch_source_type
+
+        if user_input is not None:
+            sw_entity = str(user_input.get(CONF_SWITCH_ENTITY_ID, "")).strip() or None
+            mqtt_topic = str(user_input.get(CONF_SWITCH_MQTT_TOPIC, "")).strip() or None
+            target_light = (
+                str(user_input.get(CONF_TARGET_LIGHT_ENTITY_ID, "")).strip() or None
+            )
+            sw_id = _slugify(
+                f"{room_id}_{sw_entity or mqtt_topic or len(opts[CONF_SWITCHES])}"
+            )
+            opts[CONF_SWITCHES].append(
+                {
+                    CONF_SWITCH_ID: sw_id,
+                    CONF_ROOM_ID: room_id,
+                    CONF_SWITCH_SOURCE_TYPE: source_type,
+                    CONF_SWITCH_ENTITY_ID: sw_entity,
+                    CONF_SWITCH_MQTT_TOPIC: mqtt_topic,
+                    CONF_TARGET_LIGHT_ENTITY_ID: target_light,
+                }
+            )
+            self._pending_switch_room_id = None
+            self._pending_switch_source_type = None
+            return self.async_create_entry(title="", data=opts)
+
+        fields: dict[Any, Any] = {}
+        if source_type == INPUT_SOURCE_MQTT:
+            fields[vol.Required(CONF_SWITCH_MQTT_TOPIC)] = str
+        elif source_type == INPUT_SOURCE_EVENT:
+            fields[vol.Required(CONF_SWITCH_ENTITY_ID)] = selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="event")
+            )
+        else:
+            fields[vol.Required(CONF_SWITCH_ENTITY_ID)] = selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=["sensor", "binary_sensor", "input_select", "input_boolean"]
+                )
+            )
+
+        # Target light dropdown: empty = entire room, or specific light in this room
+        room_lights = [
+            lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ROOM_ID) == room_id
+        ]
+        target_options = [
+            selector.SelectOptionDict(value="", label="Entire Room (default)")
+        ] + [
+            selector.SelectOptionDict(
+                value=lt[CONF_ENTITY_ID],
+                label=f"{lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])} ({lt[CONF_ENTITY_ID]})",
+            )
+            for lt in room_lights
+        ]
+        fields[vol.Optional(CONF_TARGET_LIGHT_ENTITY_ID, default="")] = (
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=target_options,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+        )
+
+        return self.async_show_form(
+            step_id="add_switch_details",
+            data_schema=vol.Schema(fields),
+        )
+
+    # ------------------------------------------------------------------
+    # Configure Phase Defaults & Fixed / Hybrid Schedules
+    # ------------------------------------------------------------------
+
+    async def async_step_configure_phases(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 1: Choose a registered phase to customize its default brightness & Kelvin."""
+        registry = self._get_phase_registry()
+        if user_input is not None:
+            self._editing_phase_id = str(user_input["phase_id"])
+            return await self.async_step_edit_phase()
+
+        phase_options = [
+            selector.SelectOptionDict(
+                value=p.phase_id,
+                label=f"{p.name} ({p.default_brightness_pct}%, {p.default_color_temp_kelvin} K)",
+            )
+            for p in registry.ordered_phases()
+        ]
+        return self.async_show_form(
+            step_id="configure_phases",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("phase_id"): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=phase_options)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_edit_phase(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2: Edit default brightness (%) and color temperature (K) for the chosen phase."""
+        assert self._editing_phase_id is not None
+        registry = self._get_phase_registry()
+        phase = registry.get(self._editing_phase_id)
+
+        if user_input is not None:
+            opts = self._current_options_copy()
+            updated_phases: list[dict[str, Any]] = []
+            for p in registry.ordered_phases():
+                entry_dict: dict[str, Any] = {
+                    "phase_id": p.phase_id,
+                    "z2m_scene_id": p.z2m_scene_id,
+                    "name": p.name,
+                    "default_brightness_pct": (
+                        int(user_input["default_brightness_pct"])
+                        if p.phase_id == phase.phase_id
+                        else p.default_brightness_pct
+                    ),
+                    "default_color_temp_kelvin": (
+                        int(user_input["default_color_temp_kelvin"])
+                        if p.phase_id == phase.phase_id
+                        else p.default_color_temp_kelvin
+                    ),
+                }
+                if p.default_hs_color is not None:
+                    entry_dict["default_hs_color"] = list(p.default_hs_color)
+                updated_phases.append(entry_dict)
+            opts[CONF_PHASES] = updated_phases
+            self._editing_phase_id = None
+            return self.async_create_entry(title="", data=opts)
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    "default_brightness_pct", default=phase.default_brightness_pct
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+                vol.Required(
+                    "default_color_temp_kelvin", default=phase.default_color_temp_kelvin
+                ): vol.All(vol.Coerce(int), vol.Range(min=1800, max=6500)),
+            }
+        )
+        return self.async_show_form(
+            step_id="edit_phase",
+            data_schema=schema,
+            description_placeholders={"phase_name": f"{phase.name} ({phase.phase_id})"},
+        )
+
+    async def async_step_configure_schedule(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure Hybrid bounds or Fixed weekday/weekend schedule times."""
+        merged = self._merged_settings()
+        provider_type = str(merged.get(CONF_TIME_PROVIDER, DEFAULT_TIME_PROVIDER))
+
+        if provider_type == TIME_PROVIDER_HYBRID:
+            current_bounds = dict(merged.get(CONF_HYBRID_BOUNDS) or {})
+            if user_input is not None:
+                opts = self._current_options_copy()
+                opts[CONF_HYBRID_BOUNDS] = {k: str(v) for k, v in user_input.items()}
+                return self.async_create_entry(title="", data=opts)
+
+            time_sel = selector.TimeSelector()
+            schema = vol.Schema(
+                {
+                    vol.Required(
+                        "earliest_day_start",
+                        default=current_bounds.get("earliest_day_start", "06:00:00"),
+                    ): time_sel,
+                    vol.Required(
+                        "latest_day_start",
+                        default=current_bounds.get("latest_day_start", "08:30:00"),
+                    ): time_sel,
+                    vol.Required(
+                        "earliest_evening_start",
+                        default=current_bounds.get("earliest_evening_start", "17:00:00"),
+                    ): time_sel,
+                    vol.Required(
+                        "latest_evening_start",
+                        default=current_bounds.get("latest_evening_start", "21:30:00"),
+                    ): time_sel,
+                    vol.Required(
+                        "night_start",
+                        default=current_bounds.get("night_start", "22:30:00"),
+                    ): time_sel,
+                }
+            )
+            return self.async_show_form(step_id="configure_schedule", data_schema=schema)
+
+        # Fixed schedule (weekday & weekend) built dynamically from PhaseRegistry
+        registry = self._get_phase_registry()
+        phases = registry.ordered_phases()
+        current_sched = dict(merged.get(CONF_FIXED_SCHEDULE) or {})
+        wd_cur = dict(current_sched.get("weekday") or {})
+        we_cur = dict(current_sched.get("weekend") or {})
+
+        if user_input is not None:
+            opts = self._current_options_copy()
+            new_wd: dict[str, str] = {}
+            new_we: dict[str, str] = {}
+            for p in phases:
+                new_wd[p.phase_id] = str(user_input[f"weekday_{p.phase_id}"])
+                new_we[p.phase_id] = str(user_input[f"weekend_{p.phase_id}"])
+            opts[CONF_FIXED_SCHEDULE] = {"weekday": new_wd, "weekend": new_we}
+            return self.async_create_entry(title="", data=opts)
+
+        time_sel = selector.TimeSelector()
+        fields: dict[Any, Any] = {}
+        count = max(1, len(phases))
+        for idx, p in enumerate(phases):
+            wd_min = int(6 * 60 + idx * (17 * 60 / count)) % (24 * 60)
+            we_min = int(8 * 60 + idx * (15 * 60 / count)) % (24 * 60)
+            wd_def = wd_cur.get(
+                p.phase_id, f"{wd_min // 60:02d}:{wd_min % 60:02d}:00"
+            )
+            we_def = we_cur.get(
+                p.phase_id, f"{we_min // 60:02d}:{we_min % 60:02d}:00"
+            )
+            fields[vol.Required(f"weekday_{p.phase_id}", default=wd_def)] = time_sel
+            fields[vol.Required(f"weekend_{p.phase_id}", default=we_def)] = time_sel
+
+        return self.async_show_form(
+            step_id="configure_schedule", data_schema=vol.Schema(fields)
+        )
+
+    # ------------------------------------------------------------------
+    # Manage / Edit / Delete Rooms, Proxy Lights & Switches (with Registry Cleanup)
+    # ------------------------------------------------------------------
+
+    async def async_step_manage_items(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Sub-menu for editing or removing configured Rooms, Proxy Lights, or Switches."""
+        del user_input
+        return self.async_show_menu(
+            step_id="manage_items",
+            menu_options=[
+                "edit_light",
+                "delete_room",
+                "delete_light",
+                "delete_switch",
+            ],
+        )
+
+    async def async_step_edit_light(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 1: Pick an existing Proxy Light to edit."""
+        opts = self._current_options_copy()
+        lights: list[dict[str, Any]] = opts[CONF_LIGHTS]
+        if not lights:
+            return self.async_show_form(
+                step_id="edit_light",
+                data_schema=vol.Schema({}),
+                errors={"base": "no_lights"},
+            )
+
+        if user_input is not None:
+            self._editing_light_entity_id = str(user_input[CONF_ENTITY_ID])
+            return await self.async_step_edit_light_form()
+
+        light_options = [
+            selector.SelectOptionDict(
+                value=lt[CONF_ENTITY_ID],
+                label=f"{lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])} ({lt[CONF_ENTITY_ID]})",
+            )
+            for lt in lights
+        ]
+        return self.async_show_form(
+            step_id="edit_light",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ENTITY_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=light_options)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_edit_light_form(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2: Edit room, name, role, driver, and capability override (pre-filled)."""
+        assert self._editing_light_entity_id is not None
+        opts = self._current_options_copy()
+        rooms: list[dict[str, Any]] = opts[CONF_ROOMS]
+        existing = next(
+            (
+                lt
+                for lt in opts[CONF_LIGHTS]
+                if lt.get(CONF_ENTITY_ID) == self._editing_light_entity_id
+            ),
+            None,
+        )
+        if existing is None:
+            return await self.async_step_manage_items()
+
+        if user_input is not None:
+            raw_cap = str(user_input.get(CONF_CAPABILITY_OVERRIDE, "auto")).strip()
+            cap_override = None if raw_cap in {"", "auto"} else raw_cap
+            driver_type = str(user_input[CONF_DRIVER_TYPE])
+            light_role = str(user_input[CONF_LIGHT_ROLE])
+            draft = dict(existing)
+            draft[CONF_ROOM_ID] = str(user_input[CONF_ROOM_ID])
+            draft[CONF_LIGHT_NAME] = (
+                str(user_input.get(CONF_LIGHT_NAME, "")).strip()
+                or str(existing[CONF_LIGHT_NAME])
+            )
+            draft[CONF_LIGHT_ROLE] = light_role
+            draft[CONF_DRIVER_TYPE] = driver_type
+            draft[CONF_CAPABILITY_OVERRIDE] = cap_override
+
+            self._editing_light_entity_id = None
+            if driver_type == DRIVER_SCENE or light_role == LIGHT_ROLE_ZONE_GROUP:
+                self._pending_light = draft
+                return await self.async_step_add_light_details()
+
+            draft[CONF_MEMBER_ENTITY_IDS] = []
+            opts[CONF_LIGHTS] = [
+                lt
+                for lt in opts[CONF_LIGHTS]
+                if lt.get(CONF_ENTITY_ID) != draft[CONF_ENTITY_ID]
+            ]
+            opts[CONF_LIGHTS].append(draft)
+            return self.async_create_entry(title="", data=opts)
+
+        room_options = [
+            selector.SelectOptionDict(value=r[CONF_ROOM_ID], label=r[CONF_ROOM_NAME])
+            for r in rooms
+        ]
+        cur_role = str(existing.get(CONF_LIGHT_ROLE, DEFAULT_LIGHT_ROLE))
+        if cur_role == "group":
+            cur_role = LIGHT_ROLE_ZONE_GROUP
+        cur_cap = existing.get(CONF_CAPABILITY_OVERRIDE) or "auto"
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_ROOM_ID, default=str(existing[CONF_ROOM_ID])
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=room_options)
+                ),
+                vol.Optional(
+                    CONF_LIGHT_NAME, default=str(existing.get(CONF_LIGHT_NAME, ""))
+                ): str,
+                vol.Required(
+                    CONF_LIGHT_ROLE, default=cur_role
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            LIGHT_ROLE_INDIVIDUAL,
+                            LIGHT_ROLE_FIXTURE_GROUP,
+                            LIGHT_ROLE_ZONE_GROUP,
+                        ],
+                        translation_key="light_role",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_DRIVER_TYPE,
+                    default=str(existing.get(CONF_DRIVER_TYPE, DRIVER_PARAMETER)),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[DRIVER_PARAMETER, DRIVER_SCENE],
+                        translation_key="driver_type",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_CAPABILITY_OVERRIDE, default=cur_cap
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            "auto",
+                            CAPABILITY_ONOFF,
+                            CAPABILITY_BRIGHTNESS,
+                            CAPABILITY_COLOR_TEMP,
+                            CAPABILITY_COLOR,
+                        ],
+                        translation_key="capability_override",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="edit_light_form",
+            data_schema=schema,
+            description_placeholders={"light_name": str(existing.get(CONF_LIGHT_NAME, ""))},
+        )
+
+    async def async_step_delete_room(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Delete a Room and clean up all its orphaned entities and HA device."""
+        opts = self._current_options_copy()
+        rooms: list[dict[str, Any]] = opts[CONF_ROOMS]
+        if not rooms:
+            return self.async_show_form(
+                step_id="delete_room",
+                data_schema=vol.Schema({}),
+                errors={"base": "no_rooms"},
+            )
+
+        if user_input is not None:
+            target_room_id = str(user_input[CONF_ROOM_ID])
+            removed_lights = [
+                str(lt[CONF_ENTITY_ID])
+                for lt in opts[CONF_LIGHTS]
+                if lt.get(CONF_ROOM_ID) == target_room_id
+            ]
+            opts[CONF_ROOMS] = [
+                r for r in rooms if r.get(CONF_ROOM_ID) != target_room_id
+            ]
+            opts[CONF_LIGHTS] = [
+                lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ROOM_ID) != target_room_id
+            ]
+            opts[CONF_SWITCHES] = [
+                sw for sw in opts[CONF_SWITCHES] if sw.get(CONF_ROOM_ID) != target_room_id
+            ]
+            self._remove_room_from_registries(target_room_id, removed_lights)
+            return self.async_create_entry(title="", data=opts)
+
+        room_options = [
+            selector.SelectOptionDict(
+                value=r[CONF_ROOM_ID],
+                label=f"{r[CONF_ROOM_NAME]} ({r[CONF_ROOM_ID]})",
+            )
+            for r in rooms
+        ]
+        return self.async_show_form(
+            step_id="delete_room",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ROOM_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=room_options)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_delete_light(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Delete a Proxy Light and remove its orphaned entity from Entity Registry."""
+        opts = self._current_options_copy()
+        lights: list[dict[str, Any]] = opts[CONF_LIGHTS]
+        if not lights:
+            return self.async_show_form(
+                step_id="delete_light",
+                data_schema=vol.Schema({}),
+                errors={"base": "no_lights"},
+            )
+
+        if user_input is not None:
+            target_eid = str(user_input[CONF_ENTITY_ID])
+            opts[CONF_LIGHTS] = [
+                lt for lt in lights if lt.get(CONF_ENTITY_ID) != target_eid
+            ]
+            # Clear any switch targeting this deleted light so it falls back to room toggle
+            for sw in opts[CONF_SWITCHES]:
+                if sw.get(CONF_TARGET_LIGHT_ENTITY_ID) == target_eid:
+                    sw[CONF_TARGET_LIGHT_ENTITY_ID] = None
+            self._remove_proxy_entity_from_registry(target_eid)
+            return self.async_create_entry(title="", data=opts)
+
+        light_options = [
+            selector.SelectOptionDict(
+                value=lt[CONF_ENTITY_ID],
+                label=f"{lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])} ({lt[CONF_ENTITY_ID]})",
+            )
+            for lt in lights
+        ]
+        return self.async_show_form(
+            step_id="delete_light",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ENTITY_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=light_options)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_delete_switch(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Delete a configured Physical Switch Adapter."""
+        opts = self._current_options_copy()
+        switches: list[dict[str, Any]] = opts[CONF_SWITCHES]
+        if not switches:
+            return self.async_show_form(
+                step_id="delete_switch",
+                data_schema=vol.Schema({}),
+                errors={"base": "no_switches"},
+            )
+
+        if user_input is not None:
+            target_sw_id = str(user_input[CONF_SWITCH_ID])
+            opts[CONF_SWITCHES] = [
+                sw for sw in switches if sw.get(CONF_SWITCH_ID) != target_sw_id
+            ]
+            return self.async_create_entry(title="", data=opts)
+
+        sw_options = [
+            selector.SelectOptionDict(
+                value=sw[CONF_SWITCH_ID],
+                label=(
+                    f"{sw[CONF_SWITCH_ID]} "
+                    f"({sw.get(CONF_SWITCH_ENTITY_ID) or sw.get(CONF_SWITCH_MQTT_TOPIC) or sw[CONF_SWITCH_SOURCE_TYPE]})"
+                ),
+            )
+            for sw in switches
+        ]
+        return self.async_show_form(
+            step_id="delete_switch",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SWITCH_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=sw_options)
+                    )
+                }
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Interactive Scene Calibration Wizard (Options Flow)
@@ -558,15 +1300,11 @@ class ZoneLightOptionsFlow(OptionsFlow):
                         ): selector.SelectSelector(
                             selector.SelectSelectorConfig(
                                 options=[
-                                    selector.SelectOptionDict(
-                                        value=CALIBRATION_ACTION_CONFIRM,
-                                        label="Confirm & Save Scene",
-                                    ),
-                                    selector.SelectOptionDict(
-                                        value=CALIBRATION_ACTION_SKIP,
-                                        label="Skip This Phase",
-                                    ),
-                                ]
+                                    CALIBRATION_ACTION_CONFIRM,
+                                    CALIBRATION_ACTION_SKIP,
+                                ],
+                                translation_key="calibration_action",
+                                mode=selector.SelectSelectorMode.DROPDOWN,
                             )
                         )
                     }

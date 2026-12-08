@@ -17,10 +17,11 @@
 - [ ] Cut first beta tag (`v0.1.0-beta.1`) on `dev` and verify GitHub Actions release pipeline
 - [ ] Validate HACS installation flow and cut `v0.1.0` on `main`
 
-## v0.2 — Continuous Circadian & Smooth Dimming (Planned)
+## v0.2 — Continuous Circadian & Smooth Dimming (In Progress / Planned)
+- [x] Implement `RoomMode.MANUAL_DIM` (lock user-adjusted brightness while color temperature continues adapting)
+- [x] Implement 3 Proxy Light roles (`individual`, `fixture_group`, `zone_group`) with recursive nested group coalescing & explicit `member_entity_ids`
+- [x] Implement UI editors for Proxy Lights, Phase defaults (brightness/Kelvin), Fixed/Hybrid schedules, preset override timeout, and External Turn-On Sync
 - [ ] Implement `InterpolatedCurve(BaseCurveStrategy)` using `LightStateContext.progress` and `next_phase_id` for smooth continuous transitions
-- [ ] Implement `RoomMode.MANUAL_DIM` (lock user-adjusted brightness while color temperature continues adapting)
 - [ ] Implement `InputIntent.DIM_START` and `InputIntent.DIM_STOP` smooth hold/release dimming loops
-- [ ] UI editor for custom user-defined phases in `PhaseRegistry`
 - [ ] Batch room calibration option in the Scene Calibration Wizard
 - [ ] Adaptive backoff on Z2M coordinator timeouts

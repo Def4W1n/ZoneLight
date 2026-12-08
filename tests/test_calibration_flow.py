@@ -142,8 +142,16 @@ async def test_calibration_wizard_publishes_z2m_scene_store_and_persists_ids(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_options_flow_rejects_light_groups(hass: HomeAssistant) -> None:
-    """Rule 3 guardrail: Options Flow add_light rejects HA Light Group entities."""
+async def test_options_flow_allows_group_role_and_rejects_self_proxy(
+    hass: HomeAssistant,
+) -> None:
+    """Options Flow allows HA/Z2M group entities with zone_group/fixture_group but blocks ZoneLight proxies."""
+    from custom_components.zonelight.const import (
+        CONF_LIGHT_ROLE,
+        CONF_MEMBER_ENTITY_IDS,
+        LIGHT_ROLE_ZONE_GROUP,
+    )
+
     hass.states.async_set("sun.sun", "above_horizon", {"elevation": 30.0, "rising": True})
     hass.states.async_set(
         "light.living_group",
@@ -164,6 +172,7 @@ async def test_options_flow_rejects_light_groups(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    # 1. Adding a group entity with light_role='zone_group' goes to Step 2 for member_entity_ids
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "add_light"}
@@ -173,10 +182,46 @@ async def test_options_flow_rejects_light_groups(hass: HomeAssistant) -> None:
         {
             CONF_ROOM_ID: "living",
             CONF_ENTITY_ID: "light.living_group",
+            CONF_LIGHT_ROLE: LIGHT_ROLE_ZONE_GROUP,
             CONF_DRIVER_TYPE: "parameter",
         },
     )
     assert result["type"] == FlowResultType.FORM
-    assert result["errors"] == {CONF_ENTITY_ID: "group_not_allowed"}
+    assert result["step_id"] == "add_light_details"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_MEMBER_ENTITY_IDS: ["light.lamp_1", "light.lamp_2"]},
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert result["data"][CONF_LIGHTS][0][CONF_LIGHT_ROLE] == LIGHT_ROLE_ZONE_GROUP
+    assert result["data"][CONF_LIGHTS][0][CONF_MEMBER_ENTITY_IDS] == [
+        "light.lamp_1",
+        "light.lamp_2",
+    ]
+
+    # 2. Wrapping ZoneLight's own newly created proxy entity is still blocked
+    ent_reg = er.async_get(hass)
+    proxy_ent = next(
+        e
+        for e in ent_reg.entities.values()
+        if e.config_entry_id == entry.entry_id and e.domain == "light"
+    )
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "add_light"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_ROOM_ID: "living",
+            CONF_ENTITY_ID: proxy_ent.entity_id,
+            CONF_LIGHT_ROLE: "individual",
+            CONF_DRIVER_TYPE: "parameter",
+        },
+    )
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {CONF_ENTITY_ID: "proxy_not_allowed"}
 
     assert await hass.config_entries.async_unload(entry.entry_id)

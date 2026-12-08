@@ -36,9 +36,10 @@ The integration under `custom_components/zonelight/` MUST maintain strict bounda
 - Never scatter raw `hass.services.async_call("light", ...)` or `mqtt.async_publish(...)` loops across rooms or drivers.
 - `dry_run` mode MUST be respected universally at the queue/driver boundary so enabling `dry_run` guarantees zero real hardware commands are dispatched.
 
-### Rule 3: No Group Turning On During Phase Sync
-- When a room transitions phases, it MUST iterate over individual physical light entities and dispatch updates **ONLY** to lights whose current state is `"on"` and which are **not** inside an anti-zombie turn-off lockout window.
-- **NEVER** send phase-sync commands to HA light groups or Z2M groups.
+### Rule 3: No Turning On Off-Bulbs During Phase Sync (3-Pass Smart Group Coalescing)
+- `fixture_group` (multi-bulb luminaire/chandelier acting as one light) updates in 1 single group command whenever its own state is `"on"` and outside anti-zombie lockout.
+- `zone_group` (composite group with explicit `member_entity_ids`) may be targeted with a single group command **ONLY** when its resolved member list is non-empty AND **100% of its member bulbs** are currently `"on"` and outside anti-zombie lockout (marking covered members in `handled_entity_ids` to avoid duplicates).
+- Whenever only a subset of a `zone_group` is `"on"`, the group command MUST be skipped and updates MUST ONLY be dispatched to individual `"on"` lights outside anti-zombie lockout.
 
 ### Rule 4: Anti-Zombie Turn-Off Integrity
 - Every turn-off action on a light or room MUST register an anti-zombie lockout timestamp.

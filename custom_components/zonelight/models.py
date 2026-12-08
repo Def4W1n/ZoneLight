@@ -7,6 +7,13 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from .const import (
+    DEFAULT_LIGHT_ROLE,
+    LIGHT_ROLE_FIXTURE_GROUP,
+    LIGHT_ROLE_LEGACY_GROUP,
+    LIGHT_ROLE_ZONE_GROUP,
+)
+
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
@@ -68,17 +75,43 @@ class CommandPriority(int):
 
 @dataclass(frozen=True, slots=True)
 class LightConfig:
-    """Configuration for a single physical light managed by ZoneLight."""
+    """Configuration for a single physical light, fixture group, or zone group."""
 
     entity_id: str
     room_id: str
     name: str
     driver_type: str
+    light_role: str = DEFAULT_LIGHT_ROLE
+    member_entity_ids: tuple[str, ...] = ()
     z2m_friendly_name: str | None = None
     calibrated_scenes: dict[str, int] = field(default_factory=dict)
     ha_scenes: dict[str, str] = field(default_factory=dict)
     capability_override: str | None = None
     fallback_to_params: bool = True
+
+    def __post_init__(self) -> None:
+        """Normalize legacy `group` role to `zone_group` and member_entity_ids to tuple."""
+        if self.light_role == LIGHT_ROLE_LEGACY_GROUP:
+            object.__setattr__(self, "light_role", LIGHT_ROLE_ZONE_GROUP)
+        if not isinstance(self.member_entity_ids, tuple):
+            object.__setattr__(
+                self, "member_entity_ids", tuple(str(m) for m in self.member_entity_ids)
+            )
+
+    @property
+    def is_fixture_group(self) -> bool:
+        """Return True if this proxy wraps a multi-bulb Z2M fixture/chandelier."""
+        return self.light_role == LIGHT_ROLE_FIXTURE_GROUP
+
+    @property
+    def is_zone_group(self) -> bool:
+        """Return True if this proxy wraps a composite room/zone group."""
+        return self.light_role == LIGHT_ROLE_ZONE_GROUP
+
+    @property
+    def is_group(self) -> bool:
+        """Return True if this proxy wraps either a fixture_group or zone_group."""
+        return self.is_fixture_group or self.is_zone_group
 
 
 @dataclass(frozen=True, slots=True)

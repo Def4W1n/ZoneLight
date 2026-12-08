@@ -153,7 +153,9 @@ Each Room is modeled as an independent controller and Home Assistant Device (`De
 - **Room States (`RoomMode`):**
   - `AUTO`: Active phase tracks the global Time Engine `LightStateContext.phase_id`.
   - `PHASE_OVERRIDE`: User explicitly selected or cycled a phase for this room; global phase ticks do not overwrite the room's phase until reset.
-  - `MANUAL_DIM` *(v0.2 hook)*: User manually adjusted brightness; color temperature continues following the circadian curve while brightness stays locked.
+  - `MANUAL_DIM`: User explicitly adjusted brightness on a Proxy Light; subsequent circadian phase transitions continue adapting color temperature while preserving the user's locked brightness (skipping group multicast for dimmed members) until the light turns off or override is reset.
+- **External Turn-On Sync (`sync_on_external_turn_on`, default `False`):**
+  - Optional setting that automatically applies the room's active circadian phase whenever a physical bulb transitions to `on` externally (e.g., power restoration `unavailable → on`), guarded by a 3s internal turn-on grace window so Proxy turn-on commands never double-fire.
 - **Exposed Home Assistant Entities per Room:**
   - `select.zonelight_<room>_phase`: Current effective phase (options from `PhaseRegistry`). Selecting an option transitions the room to `PHASE_OVERRIDE` and syncs currently ON lights.
   - `switch.zonelight_<room>_override`: Reflects whether the room is in `PHASE_OVERRIDE`. Turning OFF returns the room to `AUTO` and syncs active lights to the Time Engine's current phase.
@@ -162,10 +164,16 @@ Each Room is modeled as an independent controller and Home Assistant Device (`De
   - When a light or room receives a turn-off command, a per-light lockout deadline (`now + anti_zombie_window_s`, default `4.0s`) is recorded.
   - While a light is within its anti-zombie lockout window, delayed `on` state reports from Zigbee are ignored for phase-sync eligibility.
   - When **all** physical lights in a room report `off` and remain `off` past the anti-zombie debounce window, the room automatically clears `PHASE_OVERRIDE` and returns to `AUTO`.
-- **Phase-Sync Execution Rule:**
-  - When a room's effective phase changes, it inspects each bound physical light individually.
-  - It dispatches updates **ONLY** to individual lights whose current HA state is `on` and whose anti-zombie lockout is inactive.
-  - It **NEVER** targets HA light groups or Z2M groups during phase sync, ensuring off-bulbs are never inadvertently turned on.
+  - **Preset Override Timeout (`preset_override_timeout_s`, default `300 s` / 5 min):** If a user changes a room's phase while all lights are `off` and does not turn any light `on` within this timeout, the room automatically resets `PHASE_OVERRIDE` → `AUTO`. Turning any light `on` before the timeout cancels it.
+- **3-Pass Smart Group & Active-Only Phase-Sync Execution Rule (Rule #3 Safe):**
+  - Each Proxy Light has one of 3 explicit roles (`light_role`):
+    - `individual`: standalone bulb in the room.
+    - `fixture_group`: multi-bulb Z2M luminaire/chandelier whose individual bulbs are NOT managed separately.
+    - `zone_group`: composite room/zone group with explicit `member_entity_ids` (legacy `"group"` normalizes to `"zone_group"`).
+  - When a room's effective phase changes, `RoomController` executes 3 passes while tracking `handled_entity_ids`:
+    1. **Pass 1 (`fixture_group`):** Whenever state is `on` and outside anti-zombie lockout, always dispatches **1 single group command**.
+    2. **Pass 2 (`zone_group`):** Resolves explicit `member_entity_ids` (falling back to HA `entity_id` attribute if present). ONLY if non-empty AND **100% of member bulbs** are currently `on` (and outside lockout), dispatches **1 single group command** and adds all members to `handled_entity_ids`. Otherwise skips the group command completely so off-bulbs are **never** turned on.
+    3. **Pass 3 (`individual`):** Skips `handled_entity_ids` and dispatches updates **ONLY** to remaining `on` individual lights outside anti-zombie lockout.
 
 ### Layer 3: Input Adapters (`inputs/`)
 
@@ -186,7 +194,8 @@ Decouples physical wall switches and remotes from lighting logic with zero user 
 
 #### Proxy Light Entity (`light.*_proxy`)
 
-- Wraps one physical light entity (or a designated room proxy) and exposes a native HA `LightEntity` optimized for Apple HomeKit.
+- Wraps an `individual` bulb, a multi-bulb `fixture_group` luminaire, or a composite `zone_group` (`light_role: individual | fixture_group | zone_group`) and exposes a native HA `LightEntity` optimized for Apple HomeKit.
+- Manual `async_turn_on` / `async_turn_off` on a `fixture_group` or `zone_group` Proxy Light dispatches a single group command (simultaneous ignition/shutdown) and clears/records Anti-Zombie lockouts (including `member_entity_ids` for `zone_group`).
 - **Capability Auto-Detection:** Inspects the target physical light's `supported_color_modes` (`onoff`, `brightness`, `color_temp`, `hs`, `xy`, `rgb`) at setup, with a manual override option in Config Flow for quirky bulbs.
 - **Apple HomeKit Quirk Handling:** HomeKit frequently sends `light.turn_on` with `brightness: 0` to turn off a light. The Proxy Light intercepts `brightness == 0` and translates it cleanly into `async_turn_off()`.
 - **Automatic HA Labeling:** Applies a configurable Home Assistant Label (default: `homekit_proxy`) to the Proxy Light entity in the Entity Registry so users can expose all ZoneLight proxies to HomeKit Bridge via a single label filter.

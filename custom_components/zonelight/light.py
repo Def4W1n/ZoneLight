@@ -245,8 +245,9 @@ class ZoneLightProxyLight(LightEntity):
             await self.async_turn_off()
             return
 
-        # Clear any active Anti-Zombie lockout so rapid off->on works seamlessly
+        # Clear any active Anti-Zombie lockout and mark internal turn-on
         self._room.clear_turn_off_lockout(self._light_cfg.entity_id)
+        self._room.record_internal_turn_on(self._light_cfg.entity_id)
 
         overrides: dict[str, Any] = {}
         for attr in (
@@ -258,6 +259,12 @@ class ZoneLightProxyLight(LightEntity):
         ):
             if attr in kwargs:
                 overrides[attr] = kwargs[attr]
+
+        # Explicit user brightness adjustment enters MANUAL_DIM brightness lock
+        if ATTR_BRIGHTNESS in overrides:
+            self._room.record_manual_dim(
+                self._light_cfg.entity_id, int(overrides[ATTR_BRIGHTNESS])
+            )
 
         context = self._room.effective_context
         await self._driver.async_apply_context(

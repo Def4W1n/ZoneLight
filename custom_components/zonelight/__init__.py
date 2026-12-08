@@ -20,11 +20,16 @@ from .const import (
     CONF_ENTITY_ID,
     CONF_EVENT_MAP,
     CONF_FALLBACK_TO_PARAMS,
+    CONF_FIXED_SCHEDULE,
     CONF_HA_SCENES,
     CONF_HOMEKIT_LABEL,
+    CONF_HYBRID_BOUNDS,
     CONF_LIGHT_NAME,
+    CONF_LIGHT_ROLE,
     CONF_LIGHTS,
+    CONF_MEMBER_ENTITY_IDS,
     CONF_PHASES,
+    CONF_PRESET_OVERRIDE_TIMEOUT_S,
     CONF_QUEUE_DELAY_MS,
     CONF_ROOM_ID,
     CONF_ROOM_NAME,
@@ -34,6 +39,7 @@ from .const import (
     CONF_SWITCH_MQTT_TOPIC,
     CONF_SWITCH_SOURCE_TYPE,
     CONF_SWITCHES,
+    CONF_SYNC_ON_EXTERNAL_TURN_ON,
     CONF_TARGET_LIGHT_ENTITY_ID,
     CONF_TIME_PROVIDER,
     CONF_Z2M_BASE_TOPIC,
@@ -41,7 +47,10 @@ from .const import (
     DEFAULT_ANTI_ZOMBIE_WINDOW_S,
     DEFAULT_DRY_RUN,
     DEFAULT_HOMEKIT_LABEL,
+    DEFAULT_LIGHT_ROLE,
+    DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
     DEFAULT_QUEUE_DELAY_MS,
+    DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
     DEFAULT_TIME_PROVIDER,
     DEFAULT_Z2M_BASE_TOPIC,
     DOMAIN,
@@ -86,6 +95,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
     anti_zombie_s = float(
         cfg.get(CONF_ANTI_ZOMBIE_WINDOW_S, DEFAULT_ANTI_ZOMBIE_WINDOW_S)
     )
+    preset_timeout_s = float(
+        cfg.get(CONF_PRESET_OVERRIDE_TIMEOUT_S, DEFAULT_PRESET_OVERRIDE_TIMEOUT_S)
+    )
+    sync_external = bool(
+        cfg.get(CONF_SYNC_ON_EXTERNAL_TURN_ON, DEFAULT_SYNC_ON_EXTERNAL_TURN_ON)
+    )
     dry_run = bool(cfg.get(CONF_DRY_RUN, DEFAULT_DRY_RUN))
     homekit_label = str(cfg.get(CONF_HOMEKIT_LABEL, DEFAULT_HOMEKIT_LABEL))
     z2m_base_topic = str(cfg.get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC))
@@ -96,7 +111,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
     command_queue.start()
 
     # Layer 1: Time Engine & Coordinator
-    provider = build_time_provider(provider_type, phase_registry)
+    provider = build_time_provider(
+        provider_type,
+        phase_registry,
+        fixed_schedule=cfg.get(CONF_FIXED_SCHEDULE),
+        hybrid_bounds=cfg.get(CONF_HYBRID_BOUNDS),
+    )
     coordinator = ZoneLightCoordinator(hass, provider)
     coordinator.async_subscribe_sun()
     await coordinator.async_config_entry_first_refresh()
@@ -123,6 +143,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
             room_cfg,
             phase_registry,
             anti_zombie_window_s=anti_zombie_s,
+            preset_override_timeout_s=preset_timeout_s,
+            sync_on_external_turn_on=sync_external,
         )
         if coordinator.data is not None:
             await controller.async_handle_global_context(coordinator.data)
@@ -136,6 +158,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
             room_id=str(raw_light[CONF_ROOM_ID]),
             name=str(raw_light.get(CONF_LIGHT_NAME, raw_light[CONF_ENTITY_ID])),
             driver_type=str(raw_light.get(CONF_DRIVER_TYPE, DRIVER_PARAMETER)),
+            light_role=str(raw_light.get(CONF_LIGHT_ROLE, DEFAULT_LIGHT_ROLE)),
+            member_entity_ids=tuple(
+                str(m) for m in (raw_light.get(CONF_MEMBER_ENTITY_IDS) or [])
+            ),
             z2m_friendly_name=raw_light.get(CONF_Z2M_FRIENDLY_NAME) or None,
             calibrated_scenes={
                 str(k): int(v)

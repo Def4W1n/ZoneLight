@@ -3,14 +3,36 @@
     "step": {
       "user": {
         "title": "Set up ZoneLight",
-        "description": "Configure the global circadian time engine, Zigbee queue pacing, and HomeKit proxy label.",
+        "description": "Configure how ZoneLight calculates circadian phases and exposes flicker-free Proxy Lights to Apple HomeKit.",
         "data": {
           "time_provider": "Time Engine Provider",
-          "queue_delay_ms": "Zigbee Queue Spacing (ms)",
-          "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
-          "homekit_label": "HomeKit Proxy Label",
-          "z2m_base_topic": "Zigbee2MQTT Base Topic",
-          "dry_run": "Dry-Run Mode (log commands without sending to hardware)"
+          "homekit_label": "HomeKit Proxy Label"
+        },
+        "data_description": {
+          "time_provider": "Choose how circadian phases advance throughout the day (sun elevation, fixed schedule, or hybrid).",
+          "homekit_label": "Home Assistant label automatically attached to every Proxy Light for easy HomeKit Bridge inclusion. Leave empty to disable."
+        },
+        "sections": {
+          "advanced_settings": {
+            "name": "Advanced Settings",
+            "description": "Zigbee anti-congestion pacing, Anti-Zombie turn-off protection, Zigbee2MQTT topic, and Dry-Run testing.",
+            "data": {
+              "queue_delay_ms": "Zigbee Queue Spacing (ms)",
+              "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
+              "preset_override_timeout_s": "Preset Override Timeout When Off (seconds)",
+              "sync_on_external_turn_on": "Auto-Sync on External Turn-On (e.g. power restore)",
+              "z2m_base_topic": "Zigbee2MQTT Base Topic",
+              "dry_run": "Dry-Run Mode"
+            },
+            "data_description": {
+              "queue_delay_ms": "Minimum delay between consecutive Zigbee/MQTT commands (recommended: 300–500 ms) to prevent unicast storms.",
+              "anti_zombie_window_s": "Lockout window after turning a light off. Ignores delayed Zigbee 'on' reports and auto-resets manual room overrides to AUTO.",
+              "preset_override_timeout_s": "Automatically resets Manual Override back to AUTO if you change a room's phase while all lights are off and don't turn any light on within this time (default: 300 s = 5 min; 0 = disabled).",
+              "sync_on_external_turn_on": "If enabled, automatically applies the room's active circadian phase whenever a physical bulb turns ON externally (e.g. after a power outage or via a non-Proxy switch).",
+              "z2m_base_topic": "Root MQTT topic configured in Zigbee2MQTT (default: zigbee2mqtt).",
+              "dry_run": "Log all outgoing Zigbee/MQTT and light commands without sending them to real hardware."
+            }
+          }
         }
       }
     },
@@ -22,51 +44,199 @@
     "step": {
       "init": {
         "title": "ZoneLight Configuration",
+        "description": "Manage circadian rooms, flicker-free Proxy Lights, physical switches, and Zigbee2MQTT hardware scenes.",
         "menu_options": {
           "global_settings": "Global Settings",
           "add_room": "Add Room",
           "add_light": "Add Proxy Light",
           "add_switch": "Add Physical Switch Adapter",
-          "calibrate_select_light": "Scene Calibration Wizard (Z2M)"
+          "configure_phases": "Customize Phase Brightness & Kelvin",
+          "configure_schedule": "Configure Fixed / Hybrid Schedule",
+          "calibrate_select_light": "Scene Calibration Wizard (Z2M)",
+          "manage_items": "Manage / Edit / Delete Rooms, Lights & Switches"
         }
       },
       "global_settings": {
         "title": "Global Settings",
+        "description": "Adjust the global Time Engine, HomeKit labeling, and advanced Zigbee queue settings.",
         "data": {
           "time_provider": "Time Engine Provider",
-          "queue_delay_ms": "Zigbee Queue Spacing (ms)",
-          "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
-          "homekit_label": "HomeKit Proxy Label",
-          "z2m_base_topic": "Zigbee2MQTT Base Topic",
-          "dry_run": "Dry-Run Mode (log commands without sending to hardware)"
+          "homekit_label": "HomeKit Proxy Label"
+        },
+        "data_description": {
+          "time_provider": "Choose how circadian phases advance throughout the day (sun elevation, fixed schedule, or hybrid).",
+          "homekit_label": "Home Assistant label automatically attached to every Proxy Light for easy HomeKit Bridge inclusion."
+        },
+        "sections": {
+          "advanced_settings": {
+            "name": "Advanced Settings",
+            "description": "Zigbee anti-congestion pacing, Anti-Zombie turn-off protection, Zigbee2MQTT topic, and Dry-Run testing.",
+            "data": {
+              "queue_delay_ms": "Zigbee Queue Spacing (ms)",
+              "anti_zombie_window_s": "Anti-Zombie Turn-Off Debounce (seconds)",
+              "preset_override_timeout_s": "Preset Override Timeout When Off (seconds)",
+              "sync_on_external_turn_on": "Auto-Sync on External Turn-On (e.g. power restore)",
+              "z2m_base_topic": "Zigbee2MQTT Base Topic",
+              "dry_run": "Dry-Run Mode"
+            },
+            "data_description": {
+              "queue_delay_ms": "Minimum delay between consecutive Zigbee/MQTT commands (recommended: 300–500 ms) to prevent unicast storms.",
+              "anti_zombie_window_s": "Lockout window after turning a light off. Ignores delayed Zigbee 'on' reports and auto-resets manual room overrides to AUTO.",
+              "preset_override_timeout_s": "Automatically resets Manual Override back to AUTO if you change a room's phase while all lights are off and don't turn any light on within this time (default: 300 s = 5 min; 0 = disabled).",
+              "sync_on_external_turn_on": "If enabled, automatically applies the room's active circadian phase whenever a physical bulb turns ON externally (e.g. after a power outage or via a non-Proxy switch).",
+              "z2m_base_topic": "Root MQTT topic configured in Zigbee2MQTT (default: zigbee2mqtt).",
+              "dry_run": "Log all outgoing Zigbee/MQTT and light commands without sending them to real hardware."
+            }
+          }
         }
       },
       "add_room": {
         "title": "Add Room",
+        "description": "Create a circadian room device with its own Phase selector, Manual Override switch, and Next/Previous Phase buttons.",
         "data": {
           "name": "Room Name"
+        },
+        "data_description": {
+          "name": "Friendly name of the room (e.g., Living Room, Bedroom)."
         }
       },
       "add_light": {
-        "title": "Add Proxy Light",
+        "title": "Add Proxy Light (Step 1)",
+        "description": "Wrap an individual physical light or a Zigbee2MQTT/HA light group in a flicker-free Proxy Light.",
         "data": {
           "room_id": "Room",
-          "entity_id": "Physical Light Entity",
+          "entity_id": "Light Entity",
           "name": "Proxy Light Name (optional)",
+          "light_role": "Light Role",
           "driver_type": "Output Driver Mode",
-          "z2m_friendly_name": "Zigbee2MQTT Friendly Name (optional, auto-detected)",
-          "capability_override": "Capability Override (optional)",
-          "fallback_to_params": "Fall back to ParameterDriver if a phase is uncalibrated"
+          "capability_override": "Light Capabilities"
+        },
+        "data_description": {
+          "room_id": "Room whose circadian phase and manual override this light follows.",
+          "entity_id": "Select an individual bulb or a Zigbee2MQTT/HA light group (ZoneLight proxy lights cannot be nested).",
+          "name": "Optional custom display name. Leave blank to derive from the physical light.",
+          "light_role": "Choose Individual for a standalone bulb, or Z2M Group for simultaneous multicast turn-on and smart 100%-ON group phase transitions.",
+          "driver_type": "Use ParameterDriver for any bulb, or SceneDriver for zero-flicker Zigbee2MQTT hardware scenes.",
+          "capability_override": "Auto-detected from the physical bulb by default. Override only if a bulb misreports its color modes."
+        }
+      },
+      "add_light_details": {
+        "title": "Group & Zigbee2MQTT Details for {light_name} (Step 2)",
+        "description": "Configure Zigbee2MQTT scene settings and/or the explicit individual member lights belonging to this composite group.",
+        "data": {
+          "z2m_friendly_name": "Zigbee2MQTT Friendly Name",
+          "fallback_to_params": "Fall back to ParameterDriver for uncalibrated phases",
+          "member_entity_ids": "Group Member Lights"
+        },
+        "data_description": {
+          "z2m_friendly_name": "Auto-detected from Home Assistant Device Registry when available. Must match the device or group name in Zigbee2MQTT.",
+          "fallback_to_params": "If enabled, phases without a stored Z2M scene use ParameterDriver. If disabled, the nearest calibrated Z2M scene is recalled.",
+          "member_entity_ids": "Select the individual physical light entities belonging to this composite group so multiple groups in the same room never collide during phase transitions."
         }
       },
       "add_switch": {
-        "title": "Add Physical Switch Adapter",
+        "title": "Add Physical Switch Adapter (Step 1)",
+        "description": "Bind a physical wall switch or remote to toggle lights (single press) and cycle phases (double press) without YAML.",
         "data": {
           "room_id": "Room",
-          "source_type": "Input Source Type",
-          "entity_id": "Switch Entity (for event/sensor source)",
-          "mqtt_topic": "MQTT Action Topic (for MQTT source)",
-          "target_light_entity_id": "Target Proxy Light (optional, defaults to room)"
+          "source_type": "Input Source Type"
+        },
+        "data_description": {
+          "room_id": "Room controlled by this switch.",
+          "source_type": "Select how Home Assistant receives button events from this switch."
+        }
+      },
+      "add_switch_details": {
+        "title": "Switch Binding Details (Step 2)",
+        "description": "Select the switch entity or MQTT topic and optionally narrow single-press toggling to one specific light.",
+        "data": {
+          "entity_id": "Switch Entity",
+          "mqtt_topic": "MQTT Action Topic",
+          "target_light_entity_id": "Single-Press Target"
+        },
+        "data_description": {
+          "entity_id": "Home Assistant entity that emits button press events (single, double, hold, release).",
+          "mqtt_topic": "Full MQTT topic publishing action payloads (e.g., zigbee2mqtt/living_switch/action).",
+          "target_light_entity_id": "Choose Entire Room to toggle all lights in the room, or pick a single Proxy Light."
+        }
+      },
+      "configure_phases": {
+        "title": "Customize Phase Defaults — Select Phase",
+        "description": "Choose a registered phase to customize its default brightness and color temperature.",
+        "data": {
+          "phase_id": "Phase"
+        }
+      },
+      "edit_phase": {
+        "title": "Edit Phase: {phase_name}",
+        "description": "Set the default brightness percentage and color temperature (Kelvin) used by ParameterDriver and Calibration Wizard previews.",
+        "data": {
+          "default_brightness_pct": "Default Brightness (%)",
+          "default_color_temp_kelvin": "Default Color Temperature (K)"
+        },
+        "data_description": {
+          "default_brightness_pct": "Brightness percentage (1–100%) applied during this phase.",
+          "default_color_temp_kelvin": "Color temperature in Kelvin (1800–6500 K), automatically clamped to each bulb's supported range."
+        }
+      },
+      "configure_schedule": {
+        "title": "Configure Schedule / Solar Bounds",
+        "description": "Set weekday/weekend phase start times (Fixed provider) or earliest/latest solar clamp boundaries (Hybrid provider).",
+        "data": {
+          "earliest_day_start": "Earliest Morning Start",
+          "latest_day_start": "Latest Morning Start",
+          "earliest_evening_start": "Earliest Dusk Start",
+          "latest_evening_start": "Latest Dusk Start",
+          "night_start": "Night Start"
+        }
+      },
+      "manage_items": {
+        "title": "Manage / Edit / Delete Items",
+        "description": "Edit existing Proxy Lights or remove configured rooms, lights, and switches. Deleting a room or light also cleans up orphaned Home Assistant entities and devices.",
+        "menu_options": {
+          "edit_light": "Edit Proxy Light",
+          "delete_room": "Delete Room",
+          "delete_light": "Delete Proxy Light",
+          "delete_switch": "Delete Physical Switch Adapter"
+        }
+      },
+      "edit_light": {
+        "title": "Edit Proxy Light — Select Light",
+        "description": "Choose an existing Proxy Light to edit its room, role, driver, Z2M settings, or group members.",
+        "data": {
+          "entity_id": "Proxy Light to Edit"
+        }
+      },
+      "edit_light_form": {
+        "title": "Edit Proxy Light: {light_name}",
+        "description": "Update room assignment, role (individual / fixture_group / zone_group), driver mode, or capability override.",
+        "data": {
+          "room_id": "Room",
+          "name": "Proxy Light Name",
+          "light_role": "Light Role",
+          "driver_type": "Output Driver Mode",
+          "capability_override": "Light Capabilities"
+        }
+      },
+      "delete_room": {
+        "title": "Delete Room",
+        "description": "Deleting a room removes its device, all room control entities, and all Proxy Lights & switches assigned to it.",
+        "data": {
+          "room_id": "Room to Delete"
+        }
+      },
+      "delete_light": {
+        "title": "Delete Proxy Light",
+        "description": "Removes this Proxy Light configuration and deletes its orphaned Proxy entity from Home Assistant.",
+        "data": {
+          "entity_id": "Proxy Light to Delete"
+        }
+      },
+      "delete_switch": {
+        "title": "Delete Physical Switch Adapter",
+        "description": "Unbinds a physical switch adapter from ZoneLight.",
+        "data": {
+          "switch_id": "Switch Adapter to Delete"
         }
       },
       "calibrate_select_light": {
@@ -74,6 +244,9 @@
         "description": "Choose a SceneDriver light to calibrate its Zigbee2MQTT hardware scenes across all registered phases.",
         "data": {
           "entity_id": "Light to Calibrate"
+        },
+        "data_description": {
+          "entity_id": "Only lights configured in SceneDriver mode appear here."
         }
       },
       "calibrate_phase": {
@@ -81,15 +254,64 @@
         "description": "The light **{light_name}** has been set to default preview values ({brightness_pct}%, {color_temp_kelvin} K). Adjust the bulb manually in Home Assistant or HomeKit if desired, then choose Confirm & Save to store Z2M Scene ID {z2m_scene_id} on topic `{z2m_topic}`.",
         "data": {
           "action": "Calibration Action"
+        },
+        "data_description": {
+          "action": "Confirm & Save stores the bulb's current live state into Z2M hardware memory; Skip moves to the next phase."
         }
       }
     },
     "error": {
-      "no_rooms": "Create at least one room before adding lights or switches.",
+      "no_rooms": "Create at least one room before adding or deleting rooms, lights, or switches.",
+      "no_lights": "No Proxy Lights are currently configured.",
+      "no_switches": "No Physical Switch Adapters are currently configured.",
       "no_scene_lights": "No lights configured in SceneDriver mode are available to calibrate.",
       "z2m_name_missing": "Could not resolve Zigbee2MQTT friendly_name for this light.",
       "group_not_allowed": "Light groups are not allowed; add individual physical lights instead.",
       "proxy_not_allowed": "Cannot wrap a ZoneLight Proxy Light inside another Proxy Light."
+    }
+  },
+  "selector": {
+    "time_provider": {
+      "options": {
+        "astronomical": "Astronomical (Sun elevation & rising/setting)",
+        "fixed": "Fixed Schedule (Weekday / Weekend times)",
+        "hybrid": "Hybrid (Solar events clamped by earliest/latest bounds)"
+      }
+    },
+    "driver_type": {
+      "options": {
+        "parameter": "ParameterDriver — Universal (brightness & Kelvin)",
+        "scene": "SceneDriver — Zigbee2MQTT Hardware Scenes (zero-flicker)"
+      }
+    },
+    "light_role": {
+      "options": {
+        "individual": "Individual bulb — standalone light",
+        "fixture_group": "Multi-bulb fixture / chandelier — Z2M group acting as one luminaire",
+        "zone_group": "Composite group — groups multiple individual lights in the room"
+      }
+    },
+    "capability_override": {
+      "options": {
+        "auto": "Auto-detect from physical light (Recommended)",
+        "onoff": "On / Off only",
+        "brightness": "Dimmable (Brightness only)",
+        "color_temp": "White Spectrum (Brightness + Color Temp)",
+        "color": "Full Color (Brightness + Color Temp + Color)"
+      }
+    },
+    "switch_source_type": {
+      "options": {
+        "event": "Home Assistant Event entity (Z2M event.*)",
+        "sensor": "Sensor / Binary Sensor / Input Select entity",
+        "mqtt": "Raw MQTT Action Topic (zigbee2mqtt/.../action)"
+      }
+    },
+    "calibration_action": {
+      "options": {
+        "confirm": "Confirm & Save Scene to Bulb",
+        "skip": "Skip This Phase"
+      }
     }
   }
 }
