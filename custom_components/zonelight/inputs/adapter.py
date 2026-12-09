@@ -13,6 +13,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from ..const import INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT
 from ..models import InputIntent, SwitchConfig
 from ..rooms.controller import RoomController
+from ..trace import EventTraceBuffer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,10 +68,12 @@ class InputAdapterManager:
         rooms: dict[str, RoomController],
         *,
         toggle_light_callback: Callable[[str], Awaitable[None]] | None = None,
+        trace: EventTraceBuffer | None = None,
     ) -> None:
         self._hass = hass
         self._rooms = rooms
         self._toggle_light_callback = toggle_light_callback
+        self._trace = trace
         self._unsubs: list[Callable[[], None]] = []
 
     def set_toggle_light_callback(
@@ -159,6 +162,16 @@ class InputAdapterManager:
                 "Switch '%s' targets unknown room '%s'", cfg.switch_id, cfg.room_id
             )
             return
+
+        if self._trace is not None:
+            self._trace.record(
+                "switch",
+                "intent",
+                switch_id=cfg.switch_id,
+                room_id=cfg.room_id,
+                intent=str(intent),
+                target_light=cfg.target_light_entity_id,
+            )
 
         if intent == InputIntent.TOGGLE:
             if cfg.target_light_entity_id and self._toggle_light_callback is not None:

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import logging
 import time
+from typing import Any
 
 from homeassistant.components.light import ATTR_BRIGHTNESS
 from homeassistant.const import STATE_ON
@@ -22,6 +23,7 @@ from ..const import (
 from ..drivers.base import BaseOutputDriver
 from ..models import CommandPriority, LightConfig, LightStateContext, RoomConfig, RoomMode
 from ..phases import PhaseRegistry
+from ..trace import EventTraceBuffer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ class RoomController:
         preset_override_timeout_s: float = DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
         sync_on_external_turn_on: bool = DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
         monotonic_fn: Callable[[], float] | None = None,
+        trace: EventTraceBuffer | None = None,
     ) -> None:
         self._hass = hass
         self._config = config
@@ -55,6 +58,7 @@ class RoomController:
         self._preset_override_timeout_s = max(0.0, float(preset_override_timeout_s))
         self._sync_on_external_turn_on = sync_on_external_turn_on
         self._monotonic: Callable[[], float] = monotonic_fn or time.monotonic
+        self._trace: EventTraceBuffer | None = trace
 
         self._mode: RoomMode = RoomMode.AUTO
         self._global_context: LightStateContext = LightStateContext(
@@ -406,6 +410,14 @@ class RoomController:
                     )
                     self._mode = RoomMode.AUTO
                     self._override_phase_id = None
+                    if self._trace is not None:
+                        self._trace.record(
+                            "room",
+                            "auto_reset",
+                            room_id=self.room_id,
+                            reason=reason,
+                            delay_s=wait_s,
+                        )
                     self._notify_listeners()
             except asyncio.CancelledError:
                 pass
@@ -428,6 +440,13 @@ class RoomController:
                     self.room_id,
                     entity_id,
                 )
+                if self._trace is not None:
+                    self._trace.record(
+                        "room",
+                        "zombie_on_blocked",
+                        room_id=self.room_id,
+                        entity_id=entity_id,
+                    )
                 return
             # Legitimate ON event cancels any pending auto-reset
             self._cancel_auto_reset_timer()
@@ -441,6 +460,14 @@ class RoomController:
             ):
                 entry = self._lights.get(entity_id)
                 if entry is not None and not entry[0].is_zone_group:
+                    if self._trace is not None:
+                        self._trace.record(
+                            "room",
+                            "external_turn_on_sync",
+                            room_id=self.room_id,
+                            entity_id=entity_id,
+                            old_state=old_state,
+                        )
                     self._hass.async_create_task(
                         self.async_sync_single_light(entity_id)
                     )
@@ -476,7 +503,17 @@ class RoomController:
                 context.phase_id,
                 self._mode,
             )
-            await self.async_sync_active_lights(priority=CommandPriority.NORMAL)
+            updated = await self.async_sync_active_lights(priority=CommandPriority.NORMAL)
+            if self._trace is not None:
+                self._trace.record(
+                    "room",
+                    "global_phase_sync",
+                    room_id=self.room_id,
+                    from_phase=prev_phase,
+                    to_phase=context.phase_id,
+                    mode=str(self._mode),
+                    updated_lights=updated,
+                )
             self._notify_listeners()
 
     async def async_set_phase(self, phase_id: str) -> None:
@@ -491,6 +528,14 @@ class RoomController:
         self._mode = RoomMode.PHASE_OVERRIDE
         self._override_phase_id = phase_id
         updated = await self.async_sync_active_lights(priority=CommandPriority.HIGH)
+        if self._trace is not None:
+            self._trace.record(
+                "room",
+                "phase_override",
+                room_id=self.room_id,
+                phase_id=phase_id,
+                updated_lights=updated,
+            )
         if not updated and self._all_lights_effectively_off():
             if self._preset_override_timeout_s > 0:
                 self._schedule_auto_reset(
@@ -544,6 +589,14 @@ class RoomController:
         self._manual_dim_brightness.clear()
         self._mode = RoomMode.PHASE_OVERRIDE
         self._override_phase_id = target_phase_id
+        if self._trace is not None:
+            self._trace.record(
+                "room",
+                "force_day",
+                room_id=self.room_id,
+                phase_id=target_phase_id,
+                turn_on_lights=turn_on_lights,
+            )
 
         if turn_on_lights:
             context = self.effective_context
@@ -689,3 +742,50 @@ class RoomController:
                 await driver.async_apply_context(
                     light_cfg, context, priority=CommandPriority.HIGH
                 )
+
+    def diagnostic_snapshot(self) -> dict[str, Any]:
+        """Return a JSON-serializable runtime snapshot of this room for HA Diagnostics."""
+        now = self._monotonic()
+        active_lockouts = {
+            eid: round(deadline - now, 2)
+            for eid, deadline in self._turn_off_lockouts.items()
+            if deadline > now
+        }
+        lights_state: dict[str, dict[str, Any]] = {}
+        for eid, (cfg, _driver) in self._lights.items():
+            st = self._hass.states.get(eid)
+            lights_state[eid] = {
+                "name": cfg.name,
+                "role": cfg.light_role,
+                "driver": cfg.driver_type,
+                "member_entity_ids": list(cfg.member_entity_ids),
+                "capability_override": cfg.capability_override,
+                "calibrated_scenes_count": len(cfg.calibrated_scenes),
+                "custom_phase_params_phases": sorted(cfg.custom_phase_params.keys()),
+                "state": st.state if st is not None else None,
+                "brightness": st.attributes.get("brightness") if st is not None else None,
+                "color_temp_kelvin": (
+                    st.attributes.get("color_temp_kelvin") if st is not None else None
+                ),
+                "hs_color": st.attributes.get("hs_color") if st is not None else None,
+                "color_mode": st.attributes.get("color_mode") if st is not None else None,
+                "supported_color_modes": (
+                    [str(m) for m in (st.attributes.get("supported_color_modes") or [])]
+                    if st is not None
+                    else []
+                ),
+            }
+
+        return {
+            "name": self.name,
+            "mode": str(self._mode),
+            "active_phase_id": self.current_phase_id,
+            "global_phase_id": self._global_context.phase_id,
+            "override_phase_id": self._override_phase_id,
+            "active_lockouts_remaining_s": active_lockouts,
+            "manual_dim_brightness": dict(self._manual_dim_brightness),
+            "auto_reset_timer_active": (
+                self._auto_reset_task is not None and not self._auto_reset_task.done()
+            ),
+            "lights": lights_state,
+        }

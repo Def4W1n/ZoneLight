@@ -17,6 +17,8 @@ from .const import (
     LIGHT_ROLE_ZONE_GROUP,
 )
 
+from .trace import EventTraceBuffer
+
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
@@ -92,6 +94,7 @@ class LightConfig:
     member_entity_ids: tuple[str, ...] = ()
     z2m_friendly_name: str | None = None
     calibrated_scenes: dict[str, int] = field(default_factory=dict)
+    custom_phase_params: dict[str, dict[str, Any]] = field(default_factory=dict)
     ha_scenes: dict[str, str] = field(default_factory=dict)
     capability_override: str | None = None
     fallback_to_params: bool = True
@@ -165,6 +168,7 @@ class ZoneLightRuntimeData:
     dry_run: bool
     homekit_label: str
     z2m_base_topic: str
+    trace: EventTraceBuffer = field(default_factory=EventTraceBuffer)
     extra: dict[str, Any] = field(default_factory=dict)
 
     def driver_for(self, light_cfg: LightConfig) -> BaseOutputDriver:

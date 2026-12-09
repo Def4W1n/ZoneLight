@@ -493,7 +493,7 @@ async def test_diacritic_slugify_edit_light_and_phase_schedule_ui(
     assert res["data"][CONF_LIGHTS][0][CONF_LIGHT_NAME] == "Obyvak Edited"
     assert res["data"][CONF_LIGHTS][0][CONF_MEMBER_ENTITY_IDS] == ["light.bulb_a"]
 
-    # 3. Customize phase brightness & Kelvin
+    # 3. Customize phase brightness, Kelvin & custom RGB color (then clear RGB)
     res = await hass.config_entries.options.async_init(entry.entry_id)
     res = await hass.config_entries.options.async_configure(
         res["flow_id"], {"next_step_id": "configure_phases"}
@@ -504,13 +504,43 @@ async def test_diacritic_slugify_edit_light_and_phase_schedule_ui(
     assert res["step_id"] == "edit_phase"
     res = await hass.config_entries.options.async_configure(
         res["flow_id"],
-        {"default_brightness_pct": 10, "default_color_temp_kelvin": 2000},
+        {
+            "default_brightness_pct": 10,
+            "default_color_temp_kelvin": 2000,
+            "use_custom_rgb": True,
+            "default_rgb_color": [255, 0, 0],
+        },
     )
     assert res["type"] == FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     night_def = next(p for p in res["data"][CONF_PHASES] if p["phase_id"] == "night")
     assert night_def["default_brightness_pct"] == 10
     assert night_def["default_color_temp_kelvin"] == 2000
+    assert night_def["default_hs_color"] == [0.0, 100.0]
+
+    # Disable custom RGB again -> default_hs_color removed
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "configure_phases"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"phase_id": "night"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {
+            "default_brightness_pct": 10,
+            "default_color_temp_kelvin": 2000,
+            "use_custom_rgb": False,
+            "default_rgb_color": [255, 0, 0],
+        },
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    night_def_cleared = next(
+        p for p in res["data"][CONF_PHASES] if p["phase_id"] == "night"
+    )
+    assert "default_hs_color" not in night_def_cleared
 
     # 4. Configure Hybrid schedule bounds
     res = await hass.config_entries.options.async_init(entry.entry_id)

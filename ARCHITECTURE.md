@@ -215,6 +215,8 @@ Decouples physical wall switches and remotes from lighting logic with zero user 
 2. **`ParameterDriver` (Universal Mode):**
    - Resolves a `ColorTarget(brightness_255, color_temp_kelvin, hs_color)` via a pluggable `BaseCurveStrategy` (v0.1: `DiscretePhaseCurve`; v0.2 drop-in: `InterpolatedCurve` using `LightStateContext.progress` and `next_phase_id`).
    - Clamps `color_temp_kelvin` to the physical bulb's `min_color_temp_kelvin` / `max_color_temp_kelvin` range, filters parameters strictly against the bulb's supported color modes (`onoff`, `brightness`, `color_temp`, `hs`, `xy`, `rgb`), and dispatches `light.turn_on` via `ZigbeeCommandQueue`.
+   - For pure RGB bulbs without `color_temp` (or lights with `capability_override="color"`), uses the phase's optional custom `default_hs_color` (configurable via RGB color picker in the Phase Editor) or automatically converts `color_temp_kelvin` to `hs_color` via `homeassistant.util.color.color_temperature_to_rgb` + `color_RGB_to_hs`.
+   - **Per-Light Software Calibration (`custom_phase_params`):** Supports calibrating individual `ParameterDriver` lights through the Interactive Calibration Wizard — capturing each bulb's live `brightness` + `color_temp_kelvin`/`hs_color`/`xy_color`/`rgb_color` per phase to compensate for differences across bulb brands (IKEA, Hue, Tuya, Wi-Fi strips) without needing Z2M scenes.
 
 ---
 

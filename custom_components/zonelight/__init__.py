@@ -15,6 +15,7 @@ from .const import (
     CONF_ANTI_ZOMBIE_WINDOW_S,
     CONF_CALIBRATED_SCENES,
     CONF_CAPABILITY_OVERRIDE,
+    CONF_CUSTOM_PHASE_PARAMS,
     CONF_DRIVER_TYPE,
     CONF_DRY_RUN,
     CONF_ENTITY_ID,
@@ -74,6 +75,7 @@ from .models import (
 from .phases import PhaseRegistry
 from .queue import ZigbeeCommandQueue
 from .rooms import RoomController
+from .trace import EventTraceBuffer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,8 +119,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
     await coordinator.async_config_entry_first_refresh()
     coordinator.async_subscribe_sun()
 
-    # Core Infrastructure: centralized rate-limited Zigbee queue
-    command_queue = ZigbeeCommandQueue(delay_ms=delay_ms, dry_run=dry_run)
+    # Core Infrastructure: black-box trace buffer + centralized rate-limited Zigbee queue
+    trace = EventTraceBuffer()
+    command_queue = ZigbeeCommandQueue(delay_ms=delay_ms, dry_run=dry_run, trace=trace)
     command_queue.start()
 
     # Layer 4: Shared Output Drivers
@@ -145,6 +148,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
             anti_zombie_window_s=anti_zombie_s,
             preset_override_timeout_s=preset_timeout_s,
             sync_on_external_turn_on=sync_external,
+            trace=trace,
         )
         if coordinator.data is not None:
             await controller.async_handle_global_context(coordinator.data)
@@ -166,6 +170,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
             calibrated_scenes={
                 str(k): int(v)
                 for k, v in (raw_light.get(CONF_CALIBRATED_SCENES) or {}).items()
+            },
+            custom_phase_params={
+                str(k): dict(v)
+                for k, v in (raw_light.get(CONF_CUSTOM_PHASE_PARAMS) or {}).items()
+                if isinstance(v, dict)
             },
             ha_scenes={
                 str(k): str(v)
@@ -197,7 +206,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
     unsub_coord = coordinator.async_add_listener(_on_coordinator_update)
 
     # Layer 3: Physical Switch Input Adapters
-    input_manager = InputAdapterManager(hass, rooms)
+    input_manager = InputAdapterManager(hass, rooms, trace=trace)
     for raw_sw in cfg.get(CONF_SWITCHES, []):
         sw_cfg = SwitchConfig(
             switch_id=str(raw_sw[CONF_SWITCH_ID]),
@@ -226,6 +235,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
         dry_run=dry_run,
         homekit_label=homekit_label,
         z2m_base_topic=z2m_base_topic,
+        trace=trace,
         extra={"unsub_coord": unsub_coord},
     )
 

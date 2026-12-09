@@ -175,14 +175,18 @@
       },
       "edit_phase": {
         "title": "Úprava fáze: {phase_name}",
-        "description": "Nastavte výchozí jas (%) a teplotu bílé (K) pro ParameterDriver a náhled v průvodci kalibrací.",
+        "description": "Nastavte výchozí jas (%), teplotu bílé (K) a volitelnou vlastní RGB barvu pro ParameterDriver a náhled v průvodci kalibrací.",
         "data": {
           "default_brightness_pct": "Výchozí jas (%)",
-          "default_color_temp_kelvin": "Výchozí teplota bílé (K)"
+          "default_color_temp_kelvin": "Výchozí teplota bílé (K)",
+          "use_custom_rgb": "Použít vlastní RGB barvu pro čistě RGB / plnobarevná světla",
+          "default_rgb_color": "Vlastní RGB barva"
         },
         "data_description": {
           "default_brightness_pct": "Procento jasu (1–100 %) použité během této fáze.",
-          "default_color_temp_kelvin": "Teplota v Kelvinech (1800–6500 K), automaticky omezená na rozsah každé žárovky."
+          "default_color_temp_kelvin": "Teplota v Kelvinech (1800–6500 K), automaticky omezená na rozsah každé žárovky. U čistě RGB světel bez vlastní RGB barvy se automaticky převede na RGB/HS.",
+          "use_custom_rgb": "Při zapnutí použijí čistě RGB světla (nebo světla se schopností nastavenou na Plnobarevné / RGB) barvu níže místo převodu z Kelvinů.",
+          "default_rgb_color": "Cílová RGB barva pro tuto fázi (např. tmavě červená/jantarová pro Noc) při zapnuté vlastní RGB barvě."
         }
       },
       "configure_schedule": {
@@ -246,23 +250,23 @@
         }
       },
       "calibrate_select_light": {
-        "title": "Průvodce kalibrací scén — Výběr světla",
-        "description": "Vyberte světlo v režimu SceneDriver pro uložení hardwarových scén Zigbee2MQTT pro všechny registrované fáze.",
+        "title": "Průvodce kalibrací světel — Výběr světla",
+        "description": "Vyberte libovolné světlo v režimu SceneDriver (Z2M hardwarové scény) nebo ParameterDriver (softwarový profil pro danou žárovku) pro kalibraci všech fází.",
         "data": {
           "entity_id": "Světlo ke kalibraci"
         },
         "data_description": {
-          "entity_id": "Zobrazují se pouze světla nastavená v režimu SceneDriver."
+          "entity_id": "Pro SceneDriver se uloží hardwarové Z2M scény; pro ParameterDriver se uloží přesný jas a barva/Kelviny pro každou fázi přímo v ZoneLight."
         }
       },
       "calibrate_phase": {
         "title": "Kalibrace fáze: {phase_name}",
-        "description": "Světlo **{light_name}** bylo nastaveno na výchozí náhled ({brightness_pct} %, {color_temp_kelvin} K). Pokud chcete, dolaďte ho ručně v HA nebo HomeKitu a poté zvolte Potvrdit a uložit pro zapsání Z2M scény ID {z2m_scene_id} na topic `{z2m_topic}`.",
+        "description": "Světlo **{light_name}** bylo nastaveno na náhled ({brightness_pct} %, {color_temp_kelvin} K). Dolaďte ho ručně v HA nebo HomeKitu a poté zvolte Potvrdit a uložit pro zapsání do: {calibration_target}.",
         "data": {
           "action": "Akce kalibrace"
         },
         "data_description": {
-          "action": "Potvrdit a uložit zapíše aktuální stav žárovky do paměti Z2M; Přeskočit posune průvodce na další fázi."
+          "action": "Potvrdit a uložit uloží aktuální živý stav žárovky (Z2M scéna nebo profil ParameterDriver); Přeskočit posune průvodce na další fázi."
         }
       }
     },
@@ -285,7 +289,7 @@
     },
     "driver_type": {
       "options": {
-        "parameter": "ParameterDriver — Univerzální (jas a Kelviny)",
+        "parameter": "ParameterDriver — Univerzální (jas, Kelviny i RGB/barvy)",
         "scene": "SceneDriver — Hardwarové scény Zigbee2MQTT (bez probliknutí)"
       }
     },
@@ -302,7 +306,7 @@
         "onoff": "Pouze zapnout / vypnout",
         "brightness": "Stmívatelné (pouze jas)",
         "color_temp": "Teplota bílé (jas + Kelviny)",
-        "color": "Plnobarevné (jas + Kelviny + barvy)"
+        "color": "Plnobarevné / RGB (použije RGB barvu fáze nebo převod Kelvin→RGB)"
       }
     },
     "switch_source_type": {

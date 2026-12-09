@@ -12,6 +12,7 @@ from typing import Any
 
 from .const import DEFAULT_QUEUE_DELAY_MS
 from .models import CommandPriority
+from .trace import EventTraceBuffer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,10 +45,12 @@ class ZigbeeCommandQueue:
         delay_ms: int = DEFAULT_QUEUE_DELAY_MS,
         dry_run: bool = False,
         monotonic_fn: Callable[[], float] | None = None,
+        trace: EventTraceBuffer | None = None,
     ) -> None:
         self._delay_s: float = max(0.0, delay_ms / 1000.0)
         self._dry_run: bool = dry_run
         self._monotonic: Callable[[], float] = monotonic_fn or time.monotonic
+        self._trace: EventTraceBuffer | None = trace
 
         self._pending: dict[str, QueuedCommand] = {}
         self._wakeup: asyncio.Event = asyncio.Event()
@@ -187,6 +190,14 @@ class ZigbeeCommandQueue:
                 cmd.payload_preview,
             )
             self._dry_run_log.append((cmd.description, cmd.payload_preview))
+            if self._trace is not None:
+                self._trace.record(
+                    "queue",
+                    "dry_run_dispatch",
+                    description=cmd.description,
+                    priority=cmd.priority,
+                    payload=cmd.payload_preview,
+                )
             return
 
         try:
@@ -196,5 +207,20 @@ class ZigbeeCommandQueue:
                 cmd.payload_preview,
             )
             await cmd.action()
-        except Exception:  # noqa: BLE001
+            if self._trace is not None:
+                self._trace.record(
+                    "queue",
+                    "dispatched",
+                    description=cmd.description,
+                    priority=cmd.priority,
+                    payload=cmd.payload_preview,
+                )
+        except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Error executing queued Zigbee command: %s", cmd.description)
+            if self._trace is not None:
+                self._trace.record(
+                    "queue",
+                    "error",
+                    description=cmd.description,
+                    error=str(err),
+                )

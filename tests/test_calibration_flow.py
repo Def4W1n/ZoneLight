@@ -225,3 +225,113 @@ async def test_options_flow_allows_group_role_and_rejects_self_proxy(
     assert result["errors"] == {CONF_ENTITY_ID: "proxy_not_allowed"}
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_calibration_wizard_parameter_driver_snapshots_live_bulb_state(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Calibration Wizard calibrates ParameterDriver lights into custom_phase_params without MQTT."""
+    from custom_components.zonelight.config_flow import CALIBRATION_ACTION_SKIP
+    from custom_components.zonelight.const import (
+        CONF_CUSTOM_PHASE_PARAMS,
+        DRIVER_PARAMETER,
+    )
+
+    hass.states.async_set(
+        "sun.sun", "above_horizon", {"elevation": 30.0, "rising": True}
+    )
+    hass.states.async_set(
+        "light.wifi_strip",
+        "on",
+        {
+            "supported_color_modes": ["color_temp", "hs"],
+            "color_mode": "color_temp",
+            "brightness": 111,
+            "color_temp_kelvin": 2650,
+        },
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_DRY_RUN: False,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "office", CONF_ROOM_NAME: "Office"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "office",
+                    CONF_ENTITY_ID: "light.wifi_strip",
+                    CONF_LIGHT_NAME: "WiFi Strip",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "calibrate_select_light"}
+    )
+    assert result["step_id"] == "calibrate_select_light"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ENTITY_ID: "light.wifi_strip"}
+    )
+    assert result["step_id"] == "calibrate_phase"
+
+    phases = entry.runtime_data.phase_registry.ordered_phases()
+    for phase in phases:
+        if phase.phase_id == "morning":
+            # User adjusts bulb to custom Kelvin
+            hass.states.async_set(
+                "light.wifi_strip",
+                "on",
+                {
+                    "supported_color_modes": ["color_temp", "hs"],
+                    "color_mode": "color_temp",
+                    "brightness": 140,
+                    "color_temp_kelvin": 3100,
+                },
+            )
+            action = CALIBRATION_ACTION_CONFIRM
+        elif phase.phase_id == "night":
+            # User adjusts bulb to custom warm red HS color
+            hass.states.async_set(
+                "light.wifi_strip",
+                "on",
+                {
+                    "supported_color_modes": ["color_temp", "hs"],
+                    "color_mode": "hs",
+                    "brightness": 25,
+                    "hs_color": (10.0, 95.0),
+                },
+            )
+            action = CALIBRATION_ACTION_CONFIRM
+        else:
+            action = CALIBRATION_ACTION_SKIP
+
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"action": action}
+        )
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    # No MQTT scene_store published for ParameterDriver
+    assert capture_service_calls["mqtt.publish"] == []
+
+    saved_light = result["data"][CONF_LIGHTS][0]
+    custom_params = saved_light[CONF_CUSTOM_PHASE_PARAMS]
+    assert custom_params == {
+        "morning": {"brightness": 140, "color_temp_kelvin": 3100},
+        "night": {"brightness": 25, "hs_color": [10.0, 95.0]},
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -175,14 +175,18 @@
       },
       "edit_phase": {
         "title": "Edit Phase: {phase_name}",
-        "description": "Set the default brightness percentage and color temperature (Kelvin) used by ParameterDriver and Calibration Wizard previews.",
+        "description": "Set the default brightness percentage, color temperature (Kelvin), and optional custom RGB color used by ParameterDriver and Calibration Wizard previews.",
         "data": {
           "default_brightness_pct": "Default Brightness (%)",
-          "default_color_temp_kelvin": "Default Color Temperature (K)"
+          "default_color_temp_kelvin": "Default Color Temperature (K)",
+          "use_custom_rgb": "Use custom RGB color for RGB-only / Full Color lights",
+          "default_rgb_color": "Custom RGB Color"
         },
         "data_description": {
           "default_brightness_pct": "Brightness percentage (1–100%) applied during this phase.",
-          "default_color_temp_kelvin": "Color temperature in Kelvin (1800–6500 K), automatically clamped to each bulb's supported range."
+          "default_color_temp_kelvin": "Color temperature in Kelvin (1800–6500 K), automatically clamped to each bulb's supported range. For pure RGB lights without a custom RGB color, this is automatically converted to RGB/HS.",
+          "use_custom_rgb": "When enabled, RGB-only lights (or lights with capability override set to Full Color / RGB) use the custom RGB color below instead of converting Kelvin.",
+          "default_rgb_color": "Target RGB color for this phase (e.g., deep red/amber for Night) when custom RGB is enabled."
         }
       },
       "configure_schedule": {
@@ -246,23 +250,23 @@
         }
       },
       "calibrate_select_light": {
-        "title": "Scene Calibration Wizard — Select Light",
-        "description": "Choose a SceneDriver light to calibrate its Zigbee2MQTT hardware scenes across all registered phases.",
+        "title": "Light Calibration Wizard — Select Light",
+        "description": "Choose any SceneDriver (Z2M hardware scenes) or ParameterDriver (per-light software profile) light to calibrate across all registered phases.",
         "data": {
           "entity_id": "Light to Calibrate"
         },
         "data_description": {
-          "entity_id": "Only lights configured in SceneDriver mode appear here."
+          "entity_id": "SceneDriver lights store Z2M hardware scenes; ParameterDriver lights save exact per-phase brightness and color profiles in ZoneLight."
         }
       },
       "calibrate_phase": {
         "title": "Calibrate Phase: {phase_name}",
-        "description": "The light **{light_name}** has been set to default preview values ({brightness_pct}%, {color_temp_kelvin} K). Adjust the bulb manually in Home Assistant or HomeKit if desired, then choose Confirm & Save to store Z2M Scene ID {z2m_scene_id} on topic `{z2m_topic}`.",
+        "description": "The light **{light_name}** has been set to preview values ({brightness_pct}%, {color_temp_kelvin} K). Adjust the bulb manually in Home Assistant or HomeKit if desired, then choose Confirm & Save to store into {calibration_target}.",
         "data": {
           "action": "Calibration Action"
         },
         "data_description": {
-          "action": "Confirm & Save stores the bulb's current live state into Z2M hardware memory; Skip moves to the next phase."
+          "action": "Confirm & Save captures the bulb's current live state (Z2M hardware scene or ParameterDriver software profile); Skip moves to the next phase."
         }
       }
     },
@@ -285,7 +289,7 @@
     },
     "driver_type": {
       "options": {
-        "parameter": "ParameterDriver — Universal (brightness & Kelvin)",
+        "parameter": "ParameterDriver — Universal (brightness, Kelvin & RGB)",
         "scene": "SceneDriver — Zigbee2MQTT Hardware Scenes (zero-flicker)"
       }
     },
@@ -302,7 +306,7 @@
         "onoff": "On / Off only",
         "brightness": "Dimmable (Brightness only)",
         "color_temp": "White Spectrum (Brightness + Color Temp)",
-        "color": "Full Color (Brightness + Color Temp + Color)"
+        "color": "Full Color / RGB (uses phase RGB or Kelvin→RGB conversion)"
       }
     },
     "switch_source_type": {
