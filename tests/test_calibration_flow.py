@@ -107,9 +107,9 @@ async def test_calibration_wizard_publishes_z2m_scene_store_and_persists_ids(
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "calibrate_select_light"
 
-    # Select the Z2M light
+    # Select the Z2M light (multi-select expects a list)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_ENTITY_ID: z2m_entity_id}
+        result["flow_id"], {CONF_ENTITY_ID: [z2m_entity_id]}
     )
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "calibrate_phase"
@@ -283,7 +283,7 @@ async def test_calibration_wizard_parameter_driver_snapshots_live_bulb_state(
     assert result["step_id"] == "calibrate_select_light"
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_ENTITY_ID: "light.wifi_strip"}
+        result["flow_id"], {CONF_ENTITY_ID: ["light.wifi_strip"]}
     )
     assert result["step_id"] == "calibrate_phase"
 
@@ -334,4 +334,121 @@ async def test_calibration_wizard_parameter_driver_snapshots_live_bulb_state(
         "morning": {"brightness": 140, "color_temp_kelvin": 3100},
         "night": {"brightness": 25, "hs_color": [10.0, 95.0]},
     }
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_calibration_wizard_batch_calibrates_multiple_scene_and_param_lights(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Batch calibration stores Z2M scenes + ParameterDriver profiles for multiple lights in 1 pass."""
+    from custom_components.zonelight.config_flow import CALIBRATION_ACTION_SKIP
+    from custom_components.zonelight.const import (
+        CONF_CUSTOM_PHASE_PARAMS,
+        CONF_Z2M_FRIENDLY_NAME,
+        DRIVER_PARAMETER,
+    )
+
+    hass.states.async_set(
+        "sun.sun", "above_horizon", {"elevation": 30.0, "rising": True}
+    )
+    hass.states.async_set(
+        "light.z2m_group", "on", {"supported_color_modes": ["color_temp"]}
+    )
+    hass.states.async_set(
+        "light.z2m_bulb_1", "on", {"supported_color_modes": ["color_temp"]}
+    )
+    hass.states.async_set(
+        "light.param_strip",
+        "on",
+        {
+            "supported_color_modes": ["color_temp", "hs"],
+            "color_mode": "hs",
+            "brightness": 80,
+            "hs_color": (30.0, 100.0),
+        },
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_Z2M_BASE_TOPIC: "zigbee2mqtt",
+            CONF_DRY_RUN: False,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "living", CONF_ROOM_NAME: "Living"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.z2m_group",
+                    CONF_LIGHT_NAME: "Living Group",
+                    CONF_DRIVER_TYPE: DRIVER_SCENE,
+                    CONF_Z2M_FRIENDLY_NAME: "Living_All",
+                    CONF_CALIBRATED_SCENES: {},
+                },
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.z2m_bulb_1",
+                    CONF_LIGHT_NAME: "Living Bulb 1",
+                    CONF_DRIVER_TYPE: DRIVER_SCENE,
+                    CONF_Z2M_FRIENDLY_NAME: "Living_Bulb_1",
+                    CONF_CALIBRATED_SCENES: {},
+                },
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.param_strip",
+                    CONF_LIGHT_NAME: "Param Strip",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                },
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "calibrate_select_light"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {CONF_ENTITY_ID: ["light.z2m_group", "light.z2m_bulb_1", "light.param_strip"]},
+    )
+    assert res["step_id"] == "calibrate_phase"
+
+    phases = entry.runtime_data.phase_registry.ordered_phases()
+    for phase in phases:
+        action = (
+            CALIBRATION_ACTION_CONFIRM
+            if phase.phase_id == "night"
+            else CALIBRATION_ACTION_SKIP
+        )
+        res = await hass.config_entries.options.async_configure(
+            res["flow_id"], {"action": action}
+        )
+
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    # 2 Z2M scene_store messages published for 'night' (ID 5): group + bulb_1
+    mqtt_calls = capture_service_calls["mqtt.publish"]
+    assert len(mqtt_calls) == 2
+    topics = {c["topic"] for c in mqtt_calls}
+    assert topics == {"zigbee2mqtt/Living_All/set", "zigbee2mqtt/Living_Bulb_1/set"}
+    for call in mqtt_calls:
+        assert json.loads(call["payload"]) == {
+            "scene_store": {"ID": 5, "name": "night"}
+        }
+
+    by_eid = {lt[CONF_ENTITY_ID]: lt for lt in res["data"][CONF_LIGHTS]}
+    assert by_eid["light.z2m_group"][CONF_CALIBRATED_SCENES] == {"night": 5}
+    assert by_eid["light.z2m_bulb_1"][CONF_CALIBRATED_SCENES] == {"night": 5}
+    assert by_eid["light.param_strip"][CONF_CUSTOM_PHASE_PARAMS] == {
+        "night": {"brightness": 80, "hs_color": [30.0, 100.0]}
+    }
+
     assert await hass.config_entries.async_unload(entry.entry_id)

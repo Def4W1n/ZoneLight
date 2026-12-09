@@ -246,6 +246,9 @@ class ZoneLightProxyLight(LightEntity):
             await self.async_turn_off()
             return
 
+        # Check whether the light was already ON before clearing lockouts
+        was_on = self.is_on
+
         # Clear any active Anti-Zombie lockout and mark internal turn-on
         self._room.clear_turn_off_lockout(self._light_cfg.entity_id)
         self._room.record_internal_turn_on(self._light_cfg.entity_id)
@@ -261,16 +264,32 @@ class ZoneLightProxyLight(LightEntity):
             if attr in kwargs and kwargs[attr] is not None:
                 overrides[attr] = kwargs[attr]
 
-        # Explicit user brightness adjustment enters MANUAL_DIM brightness lock;
-        # a plain turn_on without brightness clears any stale manual dim lock.
-        if ATTR_BRIGHTNESS in overrides:
-            self._room.record_manual_dim(
-                self._light_cfg.entity_id, int(overrides[ATTR_BRIGHTNESS])
-            )
+        if overrides:
+            if ATTR_BRIGHTNESS in overrides:
+                self._room.record_manual_dim(
+                    self._light_cfg.entity_id, int(overrides[ATTR_BRIGHTNESS])
+                )
+            # Any manual light adjustment activates Manual Override until lights or override turn off
+            self._room.activate_manual_override(reason="proxy_manual_adjust")
+            if was_on:
+                # Forward ONLY the user's explicit attributes so color doesn't wipe brightness & vice versa
+                await self._driver.async_apply_manual_override(
+                    self._light_cfg, overrides, priority=CommandPriority.HIGH
+                )
+                return
         else:
+            # Plain turn_on without explicit overrides clears any stale manual dim lock
             self._room.clear_manual_dim(self._light_cfg.entity_id)
 
         context = self._room.effective_context
+        if not overrides and self._room.has_custom_member_profiles(
+            self._light_cfg, context.phase_id
+        ):
+            await self._room.async_turn_on_zone_group_members(
+                self._light_cfg, context, priority=CommandPriority.HIGH
+            )
+            return
+
         await self._driver.async_apply_context(
             self._light_cfg,
             context,

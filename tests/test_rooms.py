@@ -948,3 +948,82 @@ async def test_external_turn_on_sync_ignores_attribute_updates_when_already_on(
     finally:
         room.async_stop_tracking()
         await queue.stop()
+
+
+async def test_parameter_zone_group_respects_per_bulb_custom_phase_params(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """When a member bulb has custom_phase_params, ParameterDriver zone_group does not overwrite it."""
+    from custom_components.zonelight.const import (
+        LIGHT_ROLE_INDIVIDUAL,
+        LIGHT_ROLE_ZONE_GROUP,
+    )
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(hass, RoomConfig(room_id="lr", name="LR"), registry)
+    lamp_1 = LightConfig("light.lr_1", "lr", "Lamp 1", "parameter", LIGHT_ROLE_INDIVIDUAL)
+    lamp_2 = LightConfig(
+        "light.lr_2",
+        "lr",
+        "Lamp 2",
+        "parameter",
+        LIGHT_ROLE_INDIVIDUAL,
+        custom_phase_params={"night": {"brightness": 192, "hs_color": [33.2, 100.0]}},
+    )
+    lr_all = LightConfig(
+        "light.lr_all",
+        "lr",
+        "LR All",
+        "parameter",
+        LIGHT_ROLE_ZONE_GROUP,
+        ("light.lr_1", "light.lr_2"),
+    )
+    for cfg in (lamp_1, lamp_2, lr_all):
+        room.bind_light(cfg, driver)
+        hass.states.async_set(
+            cfg.entity_id, "on", {"supported_color_modes": ["color_temp", "xy"]}
+        )
+
+    try:
+        # 1. Phase sync to 'night' (lamp_2 has custom_phase_params for 'night')
+        #    -> MUST NOT coalesce into light.lr_all; lamp_1 gets global 2200K, lamp_2 gets custom orange!
+        updated_night = await room.async_set_phase("night")
+        del updated_night
+        await queue.wait_until_idle()
+
+        calls_night = list(capture_service_calls["light.turn_on"])
+        assert [c["entity_id"] for c in calls_night] == ["light.lr_1", "light.lr_2"]
+        assert calls_night[0]["color_temp_kelvin"] == 2200
+        assert calls_night[1]["hs_color"] == [33.2, 100.0]
+        assert calls_night[1]["brightness"] == 192
+
+        # 2. Phase sync to 'day' (NO member has custom_phase_params for 'day')
+        #    -> Still coalesces cleanly into 1 single group command on light.lr_all!
+        capture_service_calls["light.turn_on"].clear()
+        await room.async_set_phase("day")
+        await queue.wait_until_idle()
+
+        calls_day = list(capture_service_calls["light.turn_on"])
+        assert len(calls_day) == 1
+        assert calls_day[0]["entity_id"] == "light.lr_all"
+
+        # 3. Direct zone_group turn-on helper during 'night' also preserves lamp_2's custom profile
+        capture_service_calls["light.turn_on"].clear()
+        await room.async_set_phase("night")
+        await queue.wait_until_idle()
+        capture_service_calls["light.turn_on"].clear()
+
+        assert room.has_custom_member_profiles(lr_all, "night") is True
+        await room.async_turn_on_zone_group_members(lr_all, room.effective_context)
+        await queue.wait_until_idle()
+
+        calls_direct = list(capture_service_calls["light.turn_on"])
+        assert [c["entity_id"] for c in calls_direct] == ["light.lr_1", "light.lr_2"]
+        assert calls_direct[1]["hs_color"] == [33.2, 100.0]
+    finally:
+        await queue.stop()

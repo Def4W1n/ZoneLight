@@ -545,3 +545,123 @@ async def test_proxy_light_brightness_none_and_plain_turn_on_clears_manual_dim(
     assert room.get_locked_brightness("light.dim_bulb") is None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_manual_color_and_brightness_edits_do_not_clobber_each_other_and_enable_override(
+    hass: HomeAssistant,
+) -> None:
+    """Manual color/brightness edits on an ON Proxy send only changed attrs and enable Manual Override."""
+    from datetime import datetime, timezone
+
+    from custom_components.zonelight.models import LightStateContext
+
+    service_events: list[dict[str, Any]] = []
+    hass.bus.async_listen(
+        EVENT_CALL_SERVICE, lambda ev: service_events.append(dict(ev.data))
+    )
+
+    hass.states.async_set(
+        "sun.sun", "below_horizon", {"elevation": -20.0, "rising": False}
+    )
+    hass.states.async_set(
+        "light.living_rgb",
+        "on",
+        {
+            "supported_color_modes": ["color_temp", "xy"],
+            "color_mode": "color_temp",
+            "brightness": 100,
+            "color_temp_kelvin": 2200,
+        },
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL, CONF_QUEUE_DELAY_MS: 0},
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "living", CONF_ROOM_NAME: "Living"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.living_rgb",
+                    CONF_LIGHT_NAME: "Living RGB",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    proxy_ent = next(
+        e
+        for e in ent_reg.entities.values()
+        if e.config_entry_id == entry.entry_id and e.domain == "light"
+    )
+    room = entry.runtime_data.rooms["living"]
+    assert room.is_override_active is False
+
+    def _phys_turn_on_calls() -> list[dict[str, Any]]:
+        return [
+            dict(ev["service_data"])
+            for ev in service_events
+            if ev.get("domain") == "light"
+            and ev.get("service") == "turn_on"
+            and ev.get("service_data", {}).get("entity_id") == "light.living_rgb"
+        ]
+
+    # 1. User picks purple xy_color on already-ON bulb -> ONLY xy_color sent (no brightness=38!)
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": proxy_ent.entity_id, "xy_color": (0.313, 0.21)},
+        blocking=True,
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    await hass.async_block_till_done()
+    assert room.is_override_active is True
+    calls = _phys_turn_on_calls()
+    assert len(calls) == 1
+    assert calls[0] == {"entity_id": "light.living_rgb", "xy_color": (0.313, 0.21)}
+
+    # 2. User drags brightness to 200 -> ONLY brightness sent (no color_temp_kelvin=2200!)
+    service_events.clear()
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": proxy_ent.entity_id, "brightness": 200},
+        blocking=True,
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    await hass.async_block_till_done()
+    assert room.is_override_active is True
+    calls = _phys_turn_on_calls()
+    assert len(calls) == 1
+    assert calls[0] == {"entity_id": "light.living_rgb", "brightness": 200}
+
+    # 3. Background phase transition MUST NOT overwrite user's manual light state
+    service_events.clear()
+    await room.async_handle_global_context(
+        LightStateContext(
+            phase_id="morning",
+            next_phase_id="day",
+            progress=0.0,
+            timestamp=datetime(2026, 12, 10, 7, 30, tzinfo=timezone.utc),
+        )
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    await hass.async_block_till_done()
+    assert _phys_turn_on_calls() == []
+
+    # 4. Turning OFF Manual Override immediately restores circadian 'morning' phase
+    await room.async_reset_override()
+    await entry.runtime_data.command_queue.wait_until_idle()
+    await hass.async_block_till_done()
+    assert room.is_override_active is False
+    calls = _phys_turn_on_calls()
+    assert len(calls) == 1
+    assert calls[0]["color_temp_kelvin"] == 4000
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -1,6 +1,6 @@
 [project]
 name = "zonelight"
-version = "0.1.0"
+version = "0.1.1-beta.1"
 description = "Intelligent, flicker-free circadian lighting control for Home Assistant with native Apple HomeKit and Zigbee2MQTT hardware scene support."
 requires-python = ">=3.12"
 dependencies = []

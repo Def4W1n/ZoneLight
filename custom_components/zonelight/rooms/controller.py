@@ -18,6 +18,7 @@ from ..const import (
     DEFAULT_ANTI_ZOMBIE_WINDOW_S,
     DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
     DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
+    DRIVER_PARAMETER,
     PHASE_DAY,
 )
 from ..drivers.base import BaseOutputDriver
@@ -558,6 +559,23 @@ class RoomController:
         await self.async_set_phase(prev.phase_id)
         return prev.phase_id
 
+    def activate_manual_override(self, *, reason: str = "manual_adjust") -> None:
+        """Enter PHASE_OVERRIDE keeping current phase so background ticks preserve manual edits."""
+        self._cancel_auto_reset_timer()
+        was_override = self._mode == RoomMode.PHASE_OVERRIDE
+        self._override_phase_id = self.current_phase_id
+        self._mode = RoomMode.PHASE_OVERRIDE
+        if not was_override:
+            if self._trace is not None:
+                self._trace.record(
+                    "room",
+                    "manual_override_activated",
+                    room_id=self.room_id,
+                    phase_id=self._override_phase_id,
+                    reason=reason,
+                )
+            self._notify_listeners()
+
     async def async_reset_override(self) -> None:
         """Clear manual override & manual dim locks, return to AUTO, and sync active lights."""
         self._cancel_auto_reset_timer()
@@ -566,6 +584,66 @@ class RoomController:
         self._override_phase_id = None
         await self.async_sync_active_lights(priority=CommandPriority.HIGH)
         self._notify_listeners()
+
+    def has_custom_member_profiles(self, light_cfg: LightConfig, phase_id: str) -> bool:
+        """Return True if a ParameterDriver zone_group cannot be flattened into one call.
+
+        A single ParameterDriver `light.turn_on` on a `zone_group` cannot send different
+        per-bulb calibrated `custom_phase_params` (or mix ParameterDriver + SceneDriver
+        members). In that case ZoneLight must command sub-groups/members individually
+        to respect each bulb's calibrated settings.
+        """
+        if not light_cfg.is_zone_group or light_cfg.driver_type != DRIVER_PARAMETER:
+            return False
+        _leaves, covered = self._expand_zone_group_tree(light_cfg)
+        for member_eid in covered:
+            entry = self._lights.get(member_eid)
+            if entry is None:
+                continue
+            member_cfg = entry[0]
+            if phase_id in member_cfg.custom_phase_params:
+                return True
+            if member_cfg.driver_type != DRIVER_PARAMETER:
+                return True
+        return False
+
+    async def async_turn_on_zone_group_members(
+        self,
+        light_cfg: LightConfig,
+        context: LightStateContext,
+        *,
+        priority: int = CommandPriority.HIGH,
+    ) -> None:
+        """Turn on a zone_group's members while respecting per-bulb custom profiles."""
+        leaves, tree_covered = self._expand_zone_group_tree(light_cfg)
+        handled: set[str] = set()
+
+        # Coalesce any homogeneous sub-zone_groups inside this group
+        for _size, sub_eid, sub_cfg, sub_driver, _sub_leaves, sub_covered in self._sorted_zone_groups():
+            if sub_eid == light_cfg.entity_id or sub_eid not in tree_covered:
+                continue
+            if sub_eid in handled or (sub_covered and sub_covered.issubset(handled)):
+                continue
+            if self.has_custom_member_profiles(sub_cfg, context.phase_id):
+                continue
+            self.clear_turn_off_lockout(sub_eid)
+            self.record_internal_turn_on(sub_eid)
+            await sub_driver.async_apply_context(sub_cfg, context, priority=priority)
+            handled.add(sub_eid)
+            handled.update(sub_covered)
+
+        # Turn on remaining leaves individually using each leaf's own driver & profile
+        for leaf_eid in leaves:
+            if leaf_eid in handled:
+                continue
+            entry = self._lights.get(leaf_eid)
+            if entry is None:
+                continue
+            leaf_cfg, leaf_driver = entry
+            self.clear_turn_off_lockout(leaf_eid)
+            self.record_internal_turn_on(leaf_eid)
+            await leaf_driver.async_apply_context(leaf_cfg, context, priority=priority)
+            handled.add(leaf_eid)
 
     async def async_force_day_phase(self, turn_on_lights: bool = True) -> None:
         """Emergency / nursery override: force 'day' phase and optionally ignite all room lights.
@@ -605,6 +683,8 @@ class RoomController:
 
             for _size, entity_id, light_cfg, driver, _leaves, tree_covered in zone_groups:
                 if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
+                    continue
+                if self.has_custom_member_profiles(light_cfg, context.phase_id):
                     continue
                 self.record_internal_turn_on(entity_id)
                 await driver.async_apply_context(
@@ -666,6 +746,9 @@ class RoomController:
                 cid in self._manual_dim_brightness for cid in covered
             ):
                 continue
+            # Do not coalesce a ParameterDriver zone_group when members have custom per-bulb profiles
+            if self.has_custom_member_profiles(light_cfg, context.phase_id):
+                continue
             if all(self._is_light_effectively_on(leaf) for leaf in leaves):
                 await driver.async_apply_context(light_cfg, context, priority=priority)
                 updated.append(group_eid)
@@ -726,6 +809,8 @@ class RoomController:
             context = self.effective_context
             for _size, entity_id, light_cfg, driver, _leaves, tree_covered in zone_groups:
                 if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
+                    continue
+                if self.has_custom_member_profiles(light_cfg, context.phase_id):
                     continue
                 self.clear_turn_off_lockout(entity_id)
                 self.record_internal_turn_on(entity_id)
