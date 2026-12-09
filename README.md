@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="custom_components/zonelight/brand/dark_logo@2x.png">
+    <source media="(prefers-color-scheme: light)" srcset="custom_components/zonelight/brand/logo@2x.png">
+    <img alt="ZoneLight — Smart Lighting" src="custom_components/zonelight/brand/logo@2x.png" width="420">
+  </picture>
+</p>
+
 # ZoneLight
 
 Intelligent, flicker-free circadian lighting control for Home Assistant with native Apple HomeKit compatibility and Zigbee2MQTT (Z2M) hardware scene support.

@@ -56,6 +56,9 @@ CONF_SWITCH_ENTITY_ID: Final[str] = "entity_id"
 CONF_SWITCH_MQTT_TOPIC: Final[str] = "mqtt_topic"
 CONF_TARGET_LIGHT_ENTITY_ID: Final[str] = "target_light_entity_id"
 CONF_EVENT_MAP: Final[str] = "event_map"
+CONF_SINGLE_INTENT: Final[str] = "single_intent"
+CONF_DOUBLE_INTENT: Final[str] = "double_intent"
+CONF_HOLD_INTENT: Final[str] = "hold_intent"
 
 # Time provider types
 TIME_PROVIDER_ASTRONOMICAL: Final[str] = "astronomical"
@@ -83,6 +86,17 @@ CAPABILITY_COLOR: Final[str] = "color"
 INPUT_SOURCE_EVENT: Final[str] = "event"
 INPUT_SOURCE_MQTT: Final[str] = "mqtt"
 INPUT_SOURCE_SENSOR: Final[str] = "sensor"
+
+# Abstract switch intents
+INTENT_TOGGLE: Final[str] = "toggle"
+INTENT_NEXT_PHASE: Final[str] = "next_phase"
+INTENT_PREV_PHASE: Final[str] = "prev_phase"
+INTENT_BRIGHTEN: Final[str] = "brighten"
+INTENT_DIM: Final[str] = "dim"
+INTENT_FORCE_DAY: Final[str] = "force_day"
+
+# Well-known default phase ID for emergency / nursery full-light override
+PHASE_DAY: Final[str] = "day"
 
 # Defaults
 DEFAULT_TIME_PROVIDER: Final[str] = TIME_PROVIDER_ASTRONOMICAL

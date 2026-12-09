@@ -616,3 +616,335 @@ async def test_external_turn_on_sync_and_manual_dim_brightness_lock(
     finally:
         room.async_stop_tracking()
         await queue.stop()
+
+
+async def test_cyclic_zone_group_protection_self_and_mutual_loop(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Self-referential and mutual zone_group cycles never loop or treat groups as leaves."""
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    # 1. Pure mutual cycle (A -> B -> A) and self-cycle (S -> S) with no real bulbs
+    room_pure = RoomController(hass, RoomConfig(room_id="cyc1", name="Cyc1"), registry)
+    grp_a = LightConfig(
+        "light.grp_a", "cyc1", "A", "parameter", LIGHT_ROLE_ZONE_GROUP, ("light.grp_b",)
+    )
+    grp_b = LightConfig(
+        "light.grp_b", "cyc1", "B", "parameter", LIGHT_ROLE_ZONE_GROUP, ("light.grp_a",)
+    )
+    grp_self = LightConfig(
+        "light.grp_self", "cyc1", "Self", "parameter", LIGHT_ROLE_ZONE_GROUP, ("light.grp_self",)
+    )
+    room_pure.bind_light(grp_a, driver)
+    room_pure.bind_light(grp_b, driver)
+    room_pure.bind_light(grp_self, driver)
+    for eid in ("light.grp_a", "light.grp_b", "light.grp_self"):
+        hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+
+    # 2. Cycle with one real bulb (X -> Y -> X + light.real_bulb)
+    room_mixed = RoomController(hass, RoomConfig(room_id="cyc2", name="Cyc2"), registry)
+    grp_x = LightConfig(
+        "light.grp_x", "cyc2", "X", "parameter", LIGHT_ROLE_ZONE_GROUP, ("light.grp_y",)
+    )
+    grp_y = LightConfig(
+        "light.grp_y",
+        "cyc2",
+        "Y",
+        "parameter",
+        LIGHT_ROLE_ZONE_GROUP,
+        ("light.grp_x", "light.real_bulb"),
+    )
+    real_bulb = LightConfig(
+        "light.real_bulb", "cyc2", "Real", "parameter", LIGHT_ROLE_INDIVIDUAL
+    )
+    room_mixed.bind_light(grp_x, driver)
+    room_mixed.bind_light(grp_y, driver)
+    room_mixed.bind_light(real_bulb, driver)
+    for eid in ("light.grp_x", "light.grp_y", "light.real_bulb"):
+        hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+
+    try:
+        # Pure cycles produce 0 leaves and 0 commands
+        updated_pure = await room_pure.async_sync_active_lights()
+        await queue.wait_until_idle()
+        assert updated_pure == []
+        assert capture_service_calls["light.turn_on"] == []
+
+        # Mixed cycle resolves strictly to ["light.real_bulb"] without cyclic group IDs
+        updated_mixed = await room_mixed.async_sync_active_lights()
+        await queue.wait_until_idle()
+        assert len(updated_mixed) == 1
+        assert updated_mixed[0] == "light.grp_x"
+        assert len(capture_service_calls["light.turn_on"]) == 1
+        assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.grp_x"
+    finally:
+        await queue.stop()
+
+
+async def test_zone_group_skipped_when_leaf_unavailable_unknown_or_locked(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Rule #3: zone_group is skipped if any leaf is unavailable, unknown, off, or locked."""
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(hass, RoomConfig(room_id="r3", name="Rule3"), registry)
+    room.bind_light(
+        LightConfig(
+            "light.z_all",
+            "r3",
+            "All",
+            "parameter",
+            LIGHT_ROLE_ZONE_GROUP,
+            ("light.leaf_on", "light.leaf_bad"),
+        ),
+        driver,
+    )
+    room.bind_light(
+        LightConfig("light.leaf_on", "r3", "On", "parameter", LIGHT_ROLE_INDIVIDUAL),
+        driver,
+    )
+    room.bind_light(
+        LightConfig("light.leaf_bad", "r3", "Bad", "parameter", LIGHT_ROLE_INDIVIDUAL),
+        driver,
+    )
+
+    hass.states.async_set("light.z_all", "on", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.leaf_on", "on", {"supported_color_modes": ["color_temp"]})
+
+    try:
+        for bad_state in ("unavailable", "unknown", "off"):
+            capture_service_calls["light.turn_on"].clear()
+            hass.states.async_set(
+                "light.leaf_bad", bad_state, {"supported_color_modes": ["color_temp"]}
+            )
+            updated = await room.async_sync_active_lights()
+            await queue.wait_until_idle()
+            assert updated == ["light.leaf_on"]
+            assert len(capture_service_calls["light.turn_on"]) == 1
+            assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.leaf_on"
+
+        # Now both leaves report "on", but leaf_bad is in Anti-Zombie lockout
+        capture_service_calls["light.turn_on"].clear()
+        hass.states.async_set("light.leaf_bad", "on", {"supported_color_modes": ["color_temp"]})
+        room.record_turn_off("light.leaf_bad")
+        updated = await room.async_sync_active_lights()
+        await queue.wait_until_idle()
+        assert updated == ["light.leaf_on"]
+        assert len(capture_service_calls["light.turn_on"]) == 1
+        assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.leaf_on"
+    finally:
+        await queue.stop()
+
+
+async def test_force_day_with_zone_group_plus_standalone_and_auto_reset_on_room_off(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Force Day ignites zone_group + standalone without duplicates, resists night ticks, and resets when room turns off."""
+    from custom_components.zonelight.const import (
+        LIGHT_ROLE_INDIVIDUAL,
+        LIGHT_ROLE_ZONE_GROUP,
+        PHASE_DAY,
+    )
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(
+        hass,
+        RoomConfig(room_id="kids", name="Kids"),
+        registry,
+        anti_zombie_window_s=0.12,
+    )
+    room.bind_light(
+        LightConfig(
+            "light.kids_group",
+            "kids",
+            "Kids Group",
+            "parameter",
+            LIGHT_ROLE_ZONE_GROUP,
+            ("light.kids_g1", "light.kids_g2"),
+        ),
+        driver,
+    )
+    for eid in ("light.kids_g1", "light.kids_g2", "light.kids_standalone"):
+        room.bind_light(
+            LightConfig(eid, "kids", eid, "parameter", LIGHT_ROLE_INDIVIDUAL),
+            driver,
+        )
+        hass.states.async_set(eid, "off", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.kids_group", "off", {"supported_color_modes": ["color_temp"]})
+    room.async_start_tracking()
+
+    try:
+        # Start in night phase with lockouts active
+        night_ctx = LightStateContext(
+            phase_id="night",
+            next_phase_id="morning",
+            progress=0.3,
+            timestamp=datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc),
+        )
+        await room.async_handle_global_context(night_ctx)
+        assert room.current_phase_id == "night"
+        room.record_turn_off("light.kids_group")
+        room.record_turn_off("light.kids_standalone")
+        assert room.is_in_lockout("light.kids_g1") is True
+        assert room.is_in_lockout("light.kids_standalone") is True
+
+        # Trigger Force Day -> clears lockouts, ignites group + standalone (0 duplicates to g1/g2)
+        await room.async_force_day_phase(turn_on_lights=True)
+        await queue.wait_until_idle()
+
+        assert room.current_phase_id == PHASE_DAY
+        assert room.mode == RoomMode.PHASE_OVERRIDE
+        assert room.is_in_lockout("light.kids_g1") is False
+        assert room.is_in_lockout("light.kids_standalone") is False
+
+        targets = [c["entity_id"] for c in capture_service_calls["light.turn_on"]]
+        assert sorted(targets) == ["light.kids_group", "light.kids_standalone"]
+
+        # Simulate bulbs now ON; background circadian tick for night must NOT revert override
+        for eid in ("light.kids_group", "light.kids_g1", "light.kids_g2", "light.kids_standalone"):
+            hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+        await hass.async_block_till_done()
+
+        await room.async_handle_global_context(
+            LightStateContext(
+                phase_id="night",
+                next_phase_id="morning",
+                progress=0.6,
+                timestamp=datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc),
+            )
+        )
+        assert room.current_phase_id == PHASE_DAY
+        assert room.mode == RoomMode.PHASE_OVERRIDE
+
+        # Turn OFF the room -> after anti-zombie window, override cleanly resets to AUTO ('night')
+        await room.async_toggle_room()
+        await queue.wait_until_idle()
+        for eid in ("light.kids_group", "light.kids_g1", "light.kids_g2", "light.kids_standalone"):
+            hass.states.async_set(eid, "off", {"supported_color_modes": ["color_temp"]})
+        await hass.async_block_till_done()
+
+        await asyncio.sleep(0.18)
+        assert room.mode == RoomMode.AUTO
+        assert room.current_phase_id == "night"
+    finally:
+        room.async_stop_tracking()
+        await queue.stop()
+
+
+async def test_parent_child_anti_zombie_lockout_consistency(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Turning off all leaves locks parent group; turning on one leaf clears parent but keeps sibling locked."""
+    from custom_components.zonelight.const import LIGHT_ROLE_INDIVIDUAL, LIGHT_ROLE_ZONE_GROUP
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(
+        hass,
+        RoomConfig(room_id="pc", name="ParentChild"),
+        registry,
+        anti_zombie_window_s=0.15,
+    )
+    room.bind_light(
+        LightConfig(
+            "light.pc_grp",
+            "pc",
+            "Group",
+            "parameter",
+            LIGHT_ROLE_ZONE_GROUP,
+            ("light.pc_1", "light.pc_2"),
+        ),
+        driver,
+    )
+    room.bind_light(
+        LightConfig("light.pc_1", "pc", "P1", "parameter", LIGHT_ROLE_INDIVIDUAL), driver
+    )
+    room.bind_light(
+        LightConfig("light.pc_2", "pc", "P2", "parameter", LIGHT_ROLE_INDIVIDUAL), driver
+    )
+
+    for eid in ("light.pc_grp", "light.pc_1", "light.pc_2"):
+        hass.states.async_set(eid, "on", {"supported_color_modes": ["color_temp"]})
+
+    try:
+        # Turn off both leaves individually while parent group still reports delayed "on"
+        room.record_turn_off("light.pc_1")
+        assert room.is_in_lockout("light.pc_grp") is False  # pc_2 still on
+        room.record_turn_off("light.pc_2")
+        assert room.is_in_lockout("light.pc_grp") is True  # all leaves now locked/off!
+
+        # Explicitly turning on pc_1 clears pc_1 and parent group, but pc_2 remains locked
+        room.clear_turn_off_lockout("light.pc_1")
+        assert room.is_in_lockout("light.pc_1") is False
+        assert room.is_in_lockout("light.pc_grp") is False
+        assert room.is_in_lockout("light.pc_2") is True
+
+        # Phase sync must still skip pc_grp (Rule #3) and update only pc_1
+        updated = await room.async_sync_active_lights()
+        await queue.wait_until_idle()
+        assert updated == ["light.pc_1"]
+        assert len(capture_service_calls["light.turn_on"]) == 1
+        assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.pc_1"
+    finally:
+        room.async_stop_tracking()
+        await queue.stop()
+
+
+async def test_external_turn_on_sync_ignores_attribute_updates_when_already_on(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Attribute-only updates on an already-ON bulb must NOT spam external turn-on sync."""
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(
+        hass,
+        RoomConfig(room_id="attr", name="Attr"),
+        registry,
+        sync_on_external_turn_on=True,
+    )
+    room.bind_light(
+        LightConfig("light.attr_lamp", "attr", "Lamp", "parameter"), driver
+    )
+    hass.states.async_set(
+        "light.attr_lamp", "on", {"supported_color_modes": ["color_temp"], "brightness": 100}
+    )
+    room.async_start_tracking()
+
+    try:
+        # Attribute-only update while already ON -> must NOT trigger external turn-on sync
+        hass.states.async_set(
+            "light.attr_lamp",
+            "on",
+            {"supported_color_modes": ["color_temp"], "brightness": 120},
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert capture_service_calls["light.turn_on"] == []
+    finally:
+        room.async_stop_tracking()
+        await queue.stop()

@@ -106,10 +106,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
     z2m_base_topic = str(cfg.get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC))
     provider_type = str(cfg.get(CONF_TIME_PROVIDER, DEFAULT_TIME_PROVIDER))
 
-    # Core Infrastructure: centralized rate-limited Zigbee queue
-    command_queue = ZigbeeCommandQueue(delay_ms=delay_ms, dry_run=dry_run)
-    command_queue.start()
-
     # Layer 1: Time Engine & Coordinator
     provider = build_time_provider(
         provider_type,
@@ -118,8 +114,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
         hybrid_bounds=cfg.get(CONF_HYBRID_BOUNDS),
     )
     coordinator = ZoneLightCoordinator(hass, provider)
-    coordinator.async_subscribe_sun()
     await coordinator.async_config_entry_first_refresh()
+    coordinator.async_subscribe_sun()
+
+    # Core Infrastructure: centralized rate-limited Zigbee queue
+    command_queue = ZigbeeCommandQueue(delay_ms=delay_ms, dry_run=dry_run)
+    command_queue.start()
 
     # Layer 4: Shared Output Drivers
     param_driver = ParameterDriver(hass, phase_registry, command_queue)
@@ -293,6 +293,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) -
         unsub_coord()
 
     runtime.coordinator.async_unsubscribe_sun()
+    await runtime.coordinator.async_shutdown()
     runtime.input_manager.async_unload()
     for room in runtime.rooms.values():
         room.async_stop_tracking()

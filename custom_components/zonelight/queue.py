@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import logging
@@ -58,7 +59,7 @@ class ZigbeeCommandQueue:
         self._seq_counter: int = 0
         self._last_dispatch_ts: float | None = None
         self._dispatched_count: int = 0
-        self._dry_run_log: list[tuple[str, dict[str, Any]]] = []
+        self._dry_run_log: deque[tuple[str, dict[str, Any]]] = deque(maxlen=500)
 
     @property
     def delay_s(self) -> float:

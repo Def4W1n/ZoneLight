@@ -152,12 +152,18 @@
         "data": {
           "entity_id": "Entita vypínače",
           "mqtt_topic": "MQTT action topic",
-          "target_light_entity_id": "Cíl pro 1× stisk"
+          "target_light_entity_id": "Cíl pro 1× stisk",
+          "single_intent": "Akce při 1× stisku",
+          "double_intent": "Akce při 2× stisku",
+          "hold_intent": "Akce při podržení (Hold)"
         },
         "data_description": {
           "entity_id": "Entita v HA, která hlásí stisky tlačítek (single, double, hold, release).",
           "mqtt_topic": "Celý MQTT topic publikující akce vypínače (např. zigbee2mqtt/obyvak_vypinac/action).",
-          "target_light_entity_id": "Ponechte Celá místnost pro přepínání všech světel, nebo vyberte jedno konkrétní Proxy světlo."
+          "target_light_entity_id": "Ponechte Celá místnost pro přepínání všech světel, nebo vyberte jedno konkrétní Proxy světlo.",
+          "single_intent": "Akce vyvolaná při krátkém stisku (výchozí: Přepnout).",
+          "double_intent": "Akce vyvolaná při dvojkliku (výchozí: Další fáze).",
+          "hold_intent": "Akce vyvolaná při podržení tlačítka (výchozí: Okamžité denní svícení — plný jas)."
         }
       },
       "configure_phases": {
@@ -266,7 +272,6 @@
       "no_switches": "Aktuálně nejsou nastaveny žádné fyzické vypínače.",
       "no_scene_lights": "Žádné světlo v režimu SceneDriver není dostupné ke kalibraci.",
       "z2m_name_missing": "Nepodařilo se zjistit Zigbee2MQTT friendly_name pro toto světlo.",
-      "group_not_allowed": "Skupiny světel nejsou povoleny — přidejte jednotlivá fyzická světla.",
       "proxy_not_allowed": "Nelze zabalit ZoneLight Proxy světlo do dalšího Proxy světla."
     }
   },
@@ -305,6 +310,16 @@
         "event": "Entita Event v HA (Z2M event.*)",
         "sensor": "Senzor / Binární senzor / Input Select",
         "mqtt": "Přímý MQTT action topic (zigbee2mqtt/.../action)"
+      }
+    },
+    "switch_intent": {
+      "options": {
+        "toggle": "Přepnout světlo / místnost",
+        "next_phase": "Další cirkadiánní fáze",
+        "prev_phase": "Předchozí cirkadiánní fáze",
+        "force_day": "Okamžité denní svícení (plný jas)",
+        "brighten": "Zesílit jas (v0.2)",
+        "dim": "Ztlumit jas (v0.2)"
       }
     },
     "calibration_action": {

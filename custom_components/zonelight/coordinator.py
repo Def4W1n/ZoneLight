@@ -15,7 +15,6 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEFAULT_COORDINATOR_UPDATE_S,
     DOMAIN,
-    TIME_PROVIDER_ASTRONOMICAL,
     TIME_PROVIDER_FIXED,
     TIME_PROVIDER_HYBRID,
 )

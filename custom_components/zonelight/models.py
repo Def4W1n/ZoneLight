@@ -7,8 +7,11 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers.device_registry import DeviceInfo
+
 from .const import (
     DEFAULT_LIGHT_ROLE,
+    DOMAIN,
     LIGHT_ROLE_FIXTURE_GROUP,
     LIGHT_ROLE_LEGACY_GROUP,
     LIGHT_ROLE_ZONE_GROUP,
@@ -61,6 +64,10 @@ class InputIntent(StrEnum):
 
     TOGGLE = "toggle"
     NEXT_PHASE = "next_phase"
+    PREV_PHASE = "prev_phase"
+    BRIGHTEN = "brighten"
+    DIM = "dim"
+    FORCE_DAY = "force_day"
     # v0.2 extension hooks for smooth hold/release dimming
     DIM_START = "dim_start"
     DIM_STOP = "dim_stop"
@@ -163,6 +170,16 @@ class ZoneLightRuntimeData:
     def driver_for(self, light_cfg: LightConfig) -> BaseOutputDriver:
         """Return the shared Output Driver instance for `light_cfg`."""
         return self.drivers.get(light_cfg.driver_type) or next(iter(self.drivers.values()))
+
+
+def build_room_device_info(entry_id: str, room_id: str, room_name: str) -> DeviceInfo:
+    """Build consistent Home Assistant DeviceInfo for a ZoneLight Room device."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{entry_id}_room_{room_id}")},
+        name=f"ZoneLight {room_name}",
+        manufacturer="ZoneLight",
+        model="Circadian Room Controller",
+    )
 
 
 type ZoneLightConfigEntry = ConfigEntry[ZoneLightRuntimeData]

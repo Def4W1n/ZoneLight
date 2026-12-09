@@ -18,14 +18,17 @@ from homeassistant.components.light import (
 )
 from homeassistant.const import STATE_ON
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import DOMAIN
 from .drivers import BaseOutputDriver
 from .lights import async_ensure_homekit_label, resolve_proxy_color_modes
-from .models import CommandPriority, LightConfig, ZoneLightConfigEntry
+from .models import (
+    CommandPriority,
+    LightConfig,
+    ZoneLightConfigEntry,
+    build_room_device_info,
+)
 from .rooms import RoomController
 
 
@@ -108,11 +111,8 @@ class ZoneLightProxyLight(LightEntity):
         safe_slug = light_cfg.entity_id.replace(".", "_")
         self._attr_unique_id = f"{entry_id}_proxy_{safe_slug}"
         self._attr_name = f"{light_cfg.name} Proxy"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{entry_id}_room_{room.room_id}")},
-            name=f"ZoneLight {room.name}",
-            manufacturer="ZoneLight",
-            model="Circadian Room Controller",
+        self._attr_device_info = build_room_device_info(
+            entry_id, room.room_id, room.name
         )
 
     @property
@@ -241,7 +241,8 @@ class ZoneLightProxyLight(LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on into the exact circadian target state (or turn off if brightness==0)."""
         # Apple HomeKit quirk: HomeKit sends brightness=0 to turn off a light.
-        if ATTR_BRIGHTNESS in kwargs and int(kwargs[ATTR_BRIGHTNESS]) == 0:
+        raw_brightness = kwargs.get(ATTR_BRIGHTNESS)
+        if raw_brightness is not None and int(raw_brightness) == 0:
             await self.async_turn_off()
             return
 
@@ -257,14 +258,17 @@ class ZoneLightProxyLight(LightEntity):
             ATTR_XY_COLOR,
             ATTR_RGB_COLOR,
         ):
-            if attr in kwargs:
+            if attr in kwargs and kwargs[attr] is not None:
                 overrides[attr] = kwargs[attr]
 
-        # Explicit user brightness adjustment enters MANUAL_DIM brightness lock
+        # Explicit user brightness adjustment enters MANUAL_DIM brightness lock;
+        # a plain turn_on without brightness clears any stale manual dim lock.
         if ATTR_BRIGHTNESS in overrides:
             self._room.record_manual_dim(
                 self._light_cfg.entity_id, int(overrides[ATTR_BRIGHTNESS])
             )
+        else:
+            self._room.clear_manual_dim(self._light_cfg.entity_id)
 
         context = self._room.effective_context
         await self._driver.async_apply_context(

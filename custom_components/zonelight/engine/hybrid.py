@@ -52,7 +52,11 @@ class HybridTimeProvider(BaseTimeProvider):
         self._astro_fallback = AstronomicalTimeProvider(registry)
 
     def _parse_sun_time_seconds(
-        self, hass: HomeAssistant, attr_name: str, default_t: time
+        self,
+        hass: HomeAssistant,
+        attr_name: str,
+        default_t: time,
+        now: datetime,
     ) -> int:
         """Extract local seconds-since-midnight from a `sun.sun` ISO timestamp attribute."""
         sun_state = hass.states.get("sun.sun")
@@ -63,6 +67,8 @@ class HybridTimeProvider(BaseTimeProvider):
             return _time_to_seconds(default_t)
         try:
             dt = datetime.fromisoformat(raw)
+            if dt.tzinfo is not None and now.tzinfo is not None:
+                dt = dt.astimezone(now.tzinfo)
             return dt.hour * 3600 + dt.minute * 60 + dt.second
         except ValueError:
             return _time_to_seconds(default_t)
@@ -73,10 +79,10 @@ class HybridTimeProvider(BaseTimeProvider):
             return self._astro_fallback.compute_context(hass, now)
 
         sunrise_raw = self._parse_sun_time_seconds(
-            hass, "next_rising", self._bounds.earliest_day_start
+            hass, "next_rising", self._bounds.earliest_day_start, now
         )
         sunset_raw = self._parse_sun_time_seconds(
-            hass, "next_setting", self._bounds.earliest_evening_start
+            hass, "next_setting", self._bounds.earliest_evening_start, now
         )
 
         clamped_sunrise = _clamp_seconds(

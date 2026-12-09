@@ -7,9 +7,10 @@ import logging
 from typing import Any
 
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
-from ..const import INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT, INPUT_SOURCE_SENSOR
+from ..const import INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT
 from ..models import InputIntent, SwitchConfig
 from ..rooms.controller import RoomController
 
@@ -24,6 +25,8 @@ DEFAULT_EVENT_TO_INTENT: dict[str, InputIntent] = {
     "double": InputIntent.NEXT_PHASE,
     "double_left": InputIntent.NEXT_PHASE,
     "double_right": InputIntent.NEXT_PHASE,
+    "triple": InputIntent.FORCE_DAY,
+    "force_day": InputIntent.FORCE_DAY,
     "hold": InputIntent.DIM_START,
     "hold_left": InputIntent.DIM_START,
     "hold_right": InputIntent.DIM_START,
@@ -138,11 +141,12 @@ class InputAdapterManager:
         try:
             unsub = await mqtt.async_subscribe(self._hass, cfg.mqtt_topic, _handle_mqtt_message)
             self._unsubs.append(unsub)
-        except Exception:  # noqa: BLE001
+        except (HomeAssistantError, RuntimeError, ValueError):
             _LOGGER.warning(
                 "Failed to subscribe to MQTT topic '%s' for switch '%s'",
                 cfg.mqtt_topic,
                 cfg.switch_id,
+                exc_info=True,
             )
 
     async def async_dispatch_intent(
@@ -163,10 +167,14 @@ class InputAdapterManager:
                 await room.async_toggle_room()
         elif intent == InputIntent.NEXT_PHASE:
             await room.async_next_phase()
-        elif intent == InputIntent.DIM_START:
-            # v0.2 extension hook: smooth hold dimming start
+        elif intent == InputIntent.PREV_PHASE:
+            await room.async_prev_phase()
+        elif intent == InputIntent.FORCE_DAY:
+            await room.async_force_day_phase(turn_on_lights=True)
+        elif intent in (InputIntent.DIM_START, InputIntent.BRIGHTEN, InputIntent.DIM):
+            # v0.2 extension hook: smooth hold dimming start / step
             _LOGGER.debug(
-                "Switch '%s' emitted INTENT_DIM_START (stubbed for v0.2)", cfg.switch_id
+                "Switch '%s' emitted %s (stubbed for v0.2)", cfg.switch_id, intent
             )
         elif intent == InputIntent.DIM_STOP:
             # v0.2 extension hook: smooth hold dimming stop

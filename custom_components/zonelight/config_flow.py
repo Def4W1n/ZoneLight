@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
-from homeassistant.util import slugify as ha_slugify
+from homeassistant.util import dt as dt_util, slugify as ha_slugify
 
 from .const import (
     CAPABILITY_BRIGHTNESS,
@@ -21,11 +21,14 @@ from .const import (
     CONF_ANTI_ZOMBIE_WINDOW_S,
     CONF_CALIBRATED_SCENES,
     CONF_CAPABILITY_OVERRIDE,
+    CONF_DOUBLE_INTENT,
     CONF_DRIVER_TYPE,
     CONF_DRY_RUN,
     CONF_ENTITY_ID,
+    CONF_EVENT_MAP,
     CONF_FALLBACK_TO_PARAMS,
     CONF_FIXED_SCHEDULE,
+    CONF_HOLD_INTENT,
     CONF_HOMEKIT_LABEL,
     CONF_HYBRID_BOUNDS,
     CONF_LIGHT_NAME,
@@ -38,6 +41,7 @@ from .const import (
     CONF_ROOM_ID,
     CONF_ROOM_NAME,
     CONF_ROOMS,
+    CONF_SINGLE_INTENT,
     CONF_SWITCH_ENTITY_ID,
     CONF_SWITCH_ID,
     CONF_SWITCH_MQTT_TOPIC,
@@ -63,8 +67,15 @@ from .const import (
     INPUT_SOURCE_EVENT,
     INPUT_SOURCE_MQTT,
     INPUT_SOURCE_SENSOR,
+    INTENT_BRIGHTEN,
+    INTENT_DIM,
+    INTENT_FORCE_DAY,
+    INTENT_NEXT_PHASE,
+    INTENT_PREV_PHASE,
+    INTENT_TOGGLE,
     LIGHT_ROLE_FIXTURE_GROUP,
     LIGHT_ROLE_INDIVIDUAL,
+    LIGHT_ROLE_LEGACY_GROUP,
     LIGHT_ROLE_ZONE_GROUP,
     MAX_QUEUE_DELAY_MS,
     MIN_QUEUE_DELAY_MS,
@@ -423,13 +434,11 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     ),
                 }
 
-                if driver_type == DRIVER_SCENE or light_role in (
-                    LIGHT_ROLE_FIXTURE_GROUP,
-                    LIGHT_ROLE_ZONE_GROUP,
-                ):
+                if driver_type == DRIVER_SCENE or light_role == LIGHT_ROLE_ZONE_GROUP:
                     self._pending_light = draft
                     return await self.async_step_add_light_details()
 
+                draft[CONF_MEMBER_ENTITY_IDS] = []
                 opts[CONF_LIGHTS] = [
                     lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ENTITY_ID) != entity_id
                 ]
@@ -632,9 +641,22 @@ class ZoneLightOptionsFlow(OptionsFlow):
             target_light = (
                 str(user_input.get(CONF_TARGET_LIGHT_ENTITY_ID, "")).strip() or None
             )
-            sw_id = _slugify(
+            base_sw_id = _slugify(
                 f"{room_id}_{sw_entity or mqtt_topic or len(opts[CONF_SWITCHES])}"
             )
+            existing_sw_ids = {s.get(CONF_SWITCH_ID) for s in opts[CONF_SWITCHES]}
+            sw_id = base_sw_id
+            suffix = 2
+            while sw_id in existing_sw_ids:
+                sw_id = f"{base_sw_id}_{suffix}"
+                suffix += 1
+            event_map: dict[str, str] = {}
+            if user_input.get(CONF_SINGLE_INTENT):
+                event_map["single"] = str(user_input[CONF_SINGLE_INTENT])
+            if user_input.get(CONF_DOUBLE_INTENT):
+                event_map["double"] = str(user_input[CONF_DOUBLE_INTENT])
+            if user_input.get(CONF_HOLD_INTENT):
+                event_map["hold"] = str(user_input[CONF_HOLD_INTENT])
             opts[CONF_SWITCHES].append(
                 {
                     CONF_SWITCH_ID: sw_id,
@@ -643,6 +665,7 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     CONF_SWITCH_ENTITY_ID: sw_entity,
                     CONF_SWITCH_MQTT_TOPIC: mqtt_topic,
                     CONF_TARGET_LIGHT_ENTITY_ID: target_light,
+                    CONF_EVENT_MAP: event_map,
                 }
             )
             self._pending_switch_room_id = None
@@ -684,6 +707,23 @@ class ZoneLightOptionsFlow(OptionsFlow):
                 )
             )
         )
+        intent_selector = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[
+                    INTENT_TOGGLE,
+                    INTENT_NEXT_PHASE,
+                    INTENT_PREV_PHASE,
+                    INTENT_FORCE_DAY,
+                    INTENT_BRIGHTEN,
+                    INTENT_DIM,
+                ],
+                translation_key="switch_intent",
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        )
+        fields[vol.Optional(CONF_SINGLE_INTENT, default=INTENT_TOGGLE)] = intent_selector
+        fields[vol.Optional(CONF_DOUBLE_INTENT, default=INTENT_NEXT_PHASE)] = intent_selector
+        fields[vol.Optional(CONF_HOLD_INTENT, default=INTENT_FORCE_DAY)] = intent_selector
 
         return self.async_show_form(
             step_id="add_switch_details",
@@ -954,7 +994,7 @@ class ZoneLightOptionsFlow(OptionsFlow):
             for r in rooms
         ]
         cur_role = str(existing.get(CONF_LIGHT_ROLE, DEFAULT_LIGHT_ROLE))
-        if cur_role == "group":
+        if cur_role == LIGHT_ROLE_LEGACY_GROUP:
             cur_role = LIGHT_ROLE_ZONE_GROUP
         cur_cap = existing.get(CONF_CAPABILITY_OVERRIDE) or "auto"
 
@@ -1232,8 +1272,7 @@ class ZoneLightOptionsFlow(OptionsFlow):
                 action = str(user_input.get("action", CALIBRATION_ACTION_CONFIRM))
 
                 if action == CALIBRATION_ACTION_CONFIRM:
-                    # Read live bulb state (logged for diagnostics) and store Z2M hardware scene
-                    _live_state = self.hass.states.get(self._cal_light_entity_id)
+                    # Store Z2M hardware scene from live bulb state
                     await async_store_z2m_scene(
                         self.hass,
                         queue,
@@ -1277,8 +1316,6 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     driver_type=DRIVER_PARAMETER,
                     capability_override=light_dict.get(CONF_CAPABILITY_OVERRIDE),
                 )
-                from homeassistant.util import dt as dt_util
-
                 preview_ctx = LightStateContext(
                     phase_id=phase.phase_id,
                     next_phase_id=registry.next_phase(phase.phase_id).phase_id,

@@ -152,12 +152,18 @@
         "data": {
           "entity_id": "Switch Entity",
           "mqtt_topic": "MQTT Action Topic",
-          "target_light_entity_id": "Single-Press Target"
+          "target_light_entity_id": "Single-Press Target",
+          "single_intent": "Single Press Action",
+          "double_intent": "Double Press Action",
+          "hold_intent": "Hold Action"
         },
         "data_description": {
           "entity_id": "Home Assistant entity that emits button press events (single, double, hold, release).",
           "mqtt_topic": "Full MQTT topic publishing action payloads (e.g., zigbee2mqtt/living_switch/action).",
-          "target_light_entity_id": "Choose Entire Room to toggle all lights in the room, or pick a single Proxy Light."
+          "target_light_entity_id": "Choose Entire Room to toggle all lights in the room, or pick a single Proxy Light.",
+          "single_intent": "Intent executed on a single press (default: Toggle).",
+          "double_intent": "Intent executed on a double press (default: Next Phase).",
+          "hold_intent": "Intent executed on a long press / hold (default: Force Day Phase — Full Light)."
         }
       },
       "configure_phases": {
@@ -266,7 +272,6 @@
       "no_switches": "No Physical Switch Adapters are currently configured.",
       "no_scene_lights": "No lights configured in SceneDriver mode are available to calibrate.",
       "z2m_name_missing": "Could not resolve Zigbee2MQTT friendly_name for this light.",
-      "group_not_allowed": "Light groups are not allowed; add individual physical lights instead.",
       "proxy_not_allowed": "Cannot wrap a ZoneLight Proxy Light inside another Proxy Light."
     }
   },
@@ -305,6 +310,16 @@
         "event": "Home Assistant Event entity (Z2M event.*)",
         "sensor": "Sensor / Binary Sensor / Input Select entity",
         "mqtt": "Raw MQTT Action Topic (zigbee2mqtt/.../action)"
+      }
+    },
+    "switch_intent": {
+      "options": {
+        "toggle": "Toggle Light / Room",
+        "next_phase": "Next Circadian Phase",
+        "prev_phase": "Previous Circadian Phase",
+        "force_day": "Force Day Phase (Full Light)",
+        "brighten": "Brighten (v0.2)",
+        "dim": "Dim (v0.2)"
       }
     },
     "calibration_action": {

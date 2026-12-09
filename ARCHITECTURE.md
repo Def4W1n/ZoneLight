@@ -160,6 +160,7 @@ Each Room is modeled as an independent controller and Home Assistant Device (`De
   - `select.zonelight_<room>_phase`: Current effective phase (options from `PhaseRegistry`). Selecting an option transitions the room to `PHASE_OVERRIDE` and syncs currently ON lights.
   - `switch.zonelight_<room>_override`: Reflects whether the room is in `PHASE_OVERRIDE`. Turning OFF returns the room to `AUTO` and syncs active lights to the Time Engine's current phase.
   - `button.zonelight_<room>_next_phase` & `button.zonelight_<room>_prev_phase` (plus integration services `zonelight.next_phase` / `zonelight.prev_phase`): Cycles phase with wrap-around `% len(phases)`.
+  - `button.zonelight_<room>_force_day_phase` (`ZoneLightForceDayButton`): Emergency / nursery override that forces the room into `"day"` phase (`PHASE_OVERRIDE`), clears Anti-Zombie turn-off lockouts & manual dim locks, and immediately ignites all room lights at full daytime brightness (preferring largest-first `zone_group` / `fixture_group` multicast).
 - **Anti-Zombie Turn-Off & Auto-Reset:**
   - When a light or room receives a turn-off command, a per-light lockout deadline (`now + anti_zombie_window_s`, default `4.0s`) is recorded.
   - While a light is within its anti-zombie lockout window, delayed `on` state reports from Zigbee are ignored for phase-sync eligibility.
@@ -186,7 +187,8 @@ Decouples physical wall switches and remotes from lighting logic with zero user 
 - **Abstract Intents (`InputIntent`):**
   - `single` → `InputIntent.TOGGLE` (toggles target Proxy Light or Room)
   - `double` → `InputIntent.NEXT_PHASE` (cycles Room to next phase)
-  - `hold` → `InputIntent.DIM_START` *(cleanly stubbed for v0.2)*
+  - `triple` / `force_day` (or custom-mapped `hold`) → `InputIntent.FORCE_DAY` (triggers `RoomController.async_force_day_phase(turn_on_lights=True)`)
+  - `hold` → `InputIntent.DIM_START` *(configurable per switch in Options Flow; dimming stubbed for v0.2)*
   - `release` → `InputIntent.DIM_STOP` *(cleanly stubbed for v0.2)*
 - Event-to-intent mappings are configurable per switch adapter so different hardware vendors (Aqara, Hue Dimmer, IKEA, Sonoff) normalize cleanly into the same 4 intents.
 

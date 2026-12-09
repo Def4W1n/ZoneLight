@@ -60,3 +60,71 @@ async def test_event_entity_ignores_boot_restore_and_dispatches_real_press(
 
     assert room.current_phase_id == registry.next_phase(initial_phase).phase_id
     assert room.is_override_active is True
+
+
+async def test_switch_force_day_intent_invokes_force_day_phase(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, object]]],
+) -> None:
+    """Triggering INTENT_FORCE_DAY from a mapped physical switch forces 'day' and turns on lights."""
+    from custom_components.zonelight.const import INTENT_FORCE_DAY, PHASE_DAY
+    from custom_components.zonelight.drivers import ParameterDriver
+    from custom_components.zonelight.models import LightConfig
+    from custom_components.zonelight.queue import ZigbeeCommandQueue
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(hass, RoomConfig(room_id="nursery", name="Nursery"), registry)
+    room.bind_light(
+        LightConfig(
+            entity_id="light.crib_lamp",
+            room_id="nursery",
+            name="Crib Lamp",
+            driver_type="parameter",
+        ),
+        driver,
+    )
+    hass.states.async_set(
+        "light.crib_lamp", "off", {"supported_color_modes": ["color_temp"]}
+    )
+
+    manager = InputAdapterManager(hass, {"nursery": room})
+    sw_cfg = SwitchConfig(
+        switch_id="nursery_remote",
+        room_id="nursery",
+        source_type=INPUT_SOURCE_EVENT,
+        entity_id="event.nursery_remote",
+        event_map={"hold": INTENT_FORCE_DAY},
+    )
+    await manager.async_bind_switch(sw_cfg)
+
+    try:
+        # Initial boot state
+        hass.states.async_set(
+            "event.nursery_remote",
+            "2026-12-09T01:00:00+00:00",
+            {"event_type": "single"},
+        )
+        await hass.async_block_till_done()
+
+        # Hold press mapped to INTENT_FORCE_DAY
+        hass.states.async_set(
+            "event.nursery_remote",
+            "2026-12-09T02:00:00+00:00",
+            {"event_type": "hold"},
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+    finally:
+        manager.async_unload()
+        await queue.stop()
+
+    assert room.current_phase_id == PHASE_DAY
+    assert room.is_override_active is True
+    assert len(capture_service_calls["light.turn_on"]) == 1
+    assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.crib_lamp"
+    assert capture_service_calls["light.turn_on"][0]["brightness"] == 255
+    assert capture_service_calls["light.turn_on"][0]["color_temp_kelvin"] == 5000

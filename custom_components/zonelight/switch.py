@@ -7,11 +7,9 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
-from .models import ZoneLightConfigEntry
+from .models import ZoneLightConfigEntry, build_room_device_info
 from .rooms import RoomController
 
 
@@ -40,11 +38,8 @@ class ZoneLightRoomOverrideSwitch(SwitchEntity):
         self._room = room
         self._unsub: Callable[[], None] | None = None
         self._attr_unique_id = f"{entry_id}_room_{room.room_id}_override"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{entry_id}_room_{room.room_id}")},
-            name=f"ZoneLight {room.name}",
-            manufacturer="ZoneLight",
-            model="Circadian Room Controller",
+        self._attr_device_info = build_room_device_info(
+            entry_id, room.room_id, room.name
         )
 
     @property

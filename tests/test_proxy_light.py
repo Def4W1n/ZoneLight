@@ -7,7 +7,7 @@ from typing import Any
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.const import EVENT_CALL_SERVICE
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, label_registry as lr
 
 from custom_components.zonelight.const import (
@@ -285,5 +285,263 @@ async def test_group_proxy_manual_turn_on_ignites_group_in_one_command(
     assert len(mqtt_publishes) == 1
     assert mqtt_publishes[0]["topic"] == "zigbee2mqtt/bedroom_all/set"
     assert json.loads(mqtt_publishes[0]["payload"]) == {"scene_recall": 5}
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_force_day_button_overrides_night_and_ignites_group_multicast(
+    hass: HomeAssistant,
+) -> None:
+    """Pressing ZoneLightForceDayButton at night forces 'day', blocks revert, and ignites group."""
+    from datetime import datetime, timezone
+    import json
+
+    from custom_components.zonelight.const import (
+        CONF_CALIBRATED_SCENES,
+        CONF_LIGHT_ROLE,
+        CONF_MEMBER_ENTITY_IDS,
+        CONF_Z2M_FRIENDLY_NAME,
+        DRIVER_SCENE,
+        LIGHT_ROLE_INDIVIDUAL,
+        LIGHT_ROLE_ZONE_GROUP,
+        PHASE_DAY,
+    )
+    from custom_components.zonelight.models import LightStateContext
+
+    service_events: list[dict[str, Any]] = []
+    hass.bus.async_listen(
+        EVENT_CALL_SERVICE, lambda ev: service_events.append(dict(ev.data))
+    )
+    hass.services.async_register("mqtt", "publish", lambda call: None)
+
+    hass.states.async_set(
+        "sun.sun", "below_horizon", {"elevation": -20.0, "rising": False}
+    )
+    hass.states.async_set(
+        "light.nursery_lamp", "off", {"supported_color_modes": ["color_temp"]}
+    )
+    hass.states.async_set(
+        "light.nursery_all",
+        "off",
+        {
+            "entity_id": ["light.nursery_lamp"],
+            "supported_color_modes": ["color_temp"],
+        },
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_ANTI_ZOMBIE_WINDOW_S: 4.0,
+            CONF_HOMEKIT_LABEL: "homekit_proxy",
+            CONF_DRY_RUN: False,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "nursery", CONF_ROOM_NAME: "Nursery"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "nursery",
+                    CONF_ENTITY_ID: "light.nursery_lamp",
+                    CONF_LIGHT_NAME: "Nursery Lamp",
+                    CONF_LIGHT_ROLE: LIGHT_ROLE_INDIVIDUAL,
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                },
+                {
+                    CONF_ROOM_ID: "nursery",
+                    CONF_ENTITY_ID: "light.nursery_all",
+                    CONF_LIGHT_NAME: "Nursery All",
+                    CONF_LIGHT_ROLE: LIGHT_ROLE_ZONE_GROUP,
+                    CONF_MEMBER_ENTITY_IDS: ["light.nursery_lamp"],
+                    CONF_DRIVER_TYPE: DRIVER_SCENE,
+                    CONF_Z2M_FRIENDLY_NAME: "nursery_all",
+                    CONF_CALIBRATED_SCENES: {"day": 2, "night": 5},
+                },
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    room = entry.runtime_data.rooms["nursery"]
+    assert room.current_phase_id == "night"
+    room.record_turn_off("light.nursery_lamp")
+    assert room.is_in_lockout("light.nursery_lamp") is True
+
+    ent_reg = er.async_get(hass)
+    force_day_btn = next(
+        e
+        for e in ent_reg.entities.values()
+        if e.config_entry_id == entry.entry_id
+        and e.unique_id.endswith("_force_day_phase")
+    )
+
+    # Press Force Day Phase button at night
+    await hass.services.async_call(
+        "button", "press", {"entity_id": force_day_btn.entity_id}, blocking=True
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    await hass.async_block_till_done()
+
+    assert room.current_phase_id == PHASE_DAY
+    assert room.is_override_active is True
+    assert room.is_in_lockout("light.nursery_lamp") is False
+
+    # Background scheduler tick for 'night' MUST NOT revert the room back to 'night'
+    await room.async_handle_global_context(
+        LightStateContext(
+            phase_id="night",
+            next_phase_id="morning",
+            progress=0.5,
+            timestamp=datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc),
+        )
+    )
+    assert room.current_phase_id == PHASE_DAY
+    assert room.is_override_active is True
+
+    # Verify 1 single group multicast recall for 'day' (ID 2) and 0 individual light.turn_on calls
+    mqtt_publishes = [
+        ev["service_data"]
+        for ev in service_events
+        if ev.get("domain") == "mqtt" and ev.get("service") == "publish"
+    ]
+    assert len(mqtt_publishes) == 1
+    assert mqtt_publishes[0]["topic"] == "zigbee2mqtt/nursery_all/set"
+    assert json.loads(mqtt_publishes[0]["payload"]) == {"scene_recall": 2}
+    indiv_turn_on = [
+        ev
+        for ev in service_events
+        if ev.get("domain") == "light"
+        and ev.get("service") == "turn_on"
+        and ev.get("service_data", {}).get("entity_id") == "light.nursery_lamp"
+    ]
+    assert indiv_turn_on == []
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_integration_reload_and_unload_cleans_up_listeners_and_tasks(
+    hass: HomeAssistant,
+) -> None:
+    """Reloading and unloading ZoneLight leaves zero dangling listeners, tasks, or services."""
+    from custom_components.zonelight.const import (
+        SERVICE_NEXT_PHASE,
+        SERVICE_PREV_PHASE,
+        SERVICE_RESET_OVERRIDE,
+    )
+
+    hass.states.async_set(
+        "sun.sun", "above_horizon", {"elevation": 30.0, "rising": True}
+    )
+    hass.states.async_set(
+        "light.reload_bulb", "off", {"supported_color_modes": ["color_temp"]}
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_ANTI_ZOMBIE_WINDOW_S: 1.0,
+            CONF_HOMEKIT_LABEL: "homekit_proxy",
+            CONF_DRY_RUN: True,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "hall", CONF_ROOM_NAME: "Hall"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "hall",
+                    CONF_ENTITY_ID: "light.reload_bulb",
+                    CONF_LIGHT_NAME: "Hall Bulb",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Reload cleanly
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    runtime = entry.runtime_data
+    room = runtime.rooms["hall"]
+    assert hass.services.has_service(DOMAIN, SERVICE_NEXT_PHASE)
+
+    # Unload cleanly and verify zero dangling listeners, tasks, or services
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert runtime.coordinator._unsub_sun is None
+    assert runtime.command_queue._worker_task is None
+    assert room._unsub_state_tracker is None
+    assert room._auto_reset_task is None
+    assert runtime.input_manager._unsubs == []
+    for svc in (SERVICE_NEXT_PHASE, SERVICE_PREV_PHASE, SERVICE_RESET_OVERRIDE):
+        assert not hass.services.has_service(DOMAIN, svc)
+
+
+async def test_proxy_light_brightness_none_and_plain_turn_on_clears_manual_dim(
+    hass: HomeAssistant,
+) -> None:
+    """Proxy Light safely ignores brightness=None and clears MANUAL_DIM on plain turn_on."""
+    hass.states.async_set(
+        "sun.sun", "above_horizon", {"elevation": 30.0, "rising": True}
+    )
+    hass.states.async_set(
+        "light.dim_bulb", "on", {"supported_color_modes": ["color_temp"]}
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_DRY_RUN: True,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "study", CONF_ROOM_NAME: "Study"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "study",
+                    CONF_ENTITY_ID: "light.dim_bulb",
+                    CONF_LIGHT_NAME: "Study Bulb",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    proxy_ent = next(
+        e
+        for e in ent_reg.entities.values()
+        if e.config_entry_id == entry.entry_id and e.domain == "light"
+    )
+    room = entry.runtime_data.rooms["study"]
+
+    # Explicit brightness locks MANUAL_DIM
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": proxy_ent.entity_id, "brightness": 120}, blocking=True
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    assert room.get_locked_brightness("light.dim_bulb") == 120
+
+    # Plain turn_on without brightness clears MANUAL_DIM lock
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": proxy_ent.entity_id}, blocking=True
+    )
+    await entry.runtime_data.command_queue.wait_until_idle()
+    assert room.get_locked_brightness("light.dim_bulb") is None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
