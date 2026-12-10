@@ -57,8 +57,13 @@ from .const import (
     CONF_ROOM_NAME,
     CONF_ROOMS,
     CONF_SINGLE_INTENT,
+    CONF_STRICT_EVENT_MAP,
+    CONF_SWITCH_ACTION,
+    CONF_SWITCH_ADD_ANOTHER,
+    CONF_SWITCH_DEVICE_ID,
     CONF_SWITCH_ENTITY_ID,
     CONF_SWITCH_ID,
+    CONF_SWITCH_INTENT,
     CONF_SWITCH_MQTT_TOPIC,
     CONF_SWITCH_SOURCE_TYPE,
     CONF_SWITCHES,
@@ -79,6 +84,7 @@ from .const import (
     DOMAIN,
     DRIVER_PARAMETER,
     DRIVER_SCENE,
+    INPUT_SOURCE_DEVICE,
     INPUT_SOURCE_EVENT,
     INPUT_SOURCE_MQTT,
     INPUT_SOURCE_SENSOR,
@@ -87,7 +93,10 @@ from .const import (
     INTENT_FORCE_DAY,
     INTENT_NEXT_PHASE,
     INTENT_PREV_PHASE,
+    INTENT_RESET_OVERRIDE,
     INTENT_TOGGLE,
+    INTENT_TURN_OFF,
+    INTENT_TURN_ON,
     LIGHT_ROLE_FIXTURE_GROUP,
     LIGHT_ROLE_INDIVIDUAL,
     LIGHT_ROLE_LEGACY_GROUP,
@@ -245,6 +254,12 @@ class ZoneLightOptionsFlow(OptionsFlow):
         self._editing_phase_id: str | None = None
         self._pending_switch_room_id: str | None = None
         self._pending_switch_source_type: str | None = None
+        self._pending_switch_device_label: str = ""
+        self._pending_switch_resolved_source: str = INPUT_SOURCE_MQTT
+        self._pending_switch_resolved_topic: str | None = None
+        self._pending_switch_resolved_entity: str | None = None
+        self._pending_switch_actions: list[str] = []
+        self._pending_switch_rules: list[dict[str, Any]] = []
 
         # Calibration Wizard session state (supports 1 or many lights in batch!)
         self._cal_targets: list[tuple[str, str, str]] = []
@@ -611,6 +626,9 @@ class ZoneLightOptionsFlow(OptionsFlow):
         if user_input is not None:
             self._pending_switch_room_id = str(user_input[CONF_ROOM_ID])
             self._pending_switch_source_type = str(user_input[CONF_SWITCH_SOURCE_TYPE])
+            if self._pending_switch_source_type == INPUT_SOURCE_DEVICE:
+                self._pending_switch_rules = []
+                return await self.async_step_add_switch_device()
             return await self.async_step_add_switch_details()
 
         room_options = [
@@ -623,10 +641,11 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     selector.SelectSelectorConfig(options=room_options)
                 ),
                 vol.Required(
-                    CONF_SWITCH_SOURCE_TYPE, default=INPUT_SOURCE_EVENT
+                    CONF_SWITCH_SOURCE_TYPE, default=INPUT_SOURCE_DEVICE
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=[
+                            INPUT_SOURCE_DEVICE,
                             INPUT_SOURCE_EVENT,
                             INPUT_SOURCE_SENSOR,
                             INPUT_SOURCE_MQTT,
@@ -638,6 +657,264 @@ class ZoneLightOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="add_switch", data_schema=schema)
+
+    async def _async_discover_device_switch_info(
+        self, device_id: str, z2m_base: str
+    ) -> tuple[str, str, str | None, str | None, list[str]]:
+        """Auto-discover a physical switch's MQTT topic / event entity & supported actions."""
+        dev_reg = dr.async_get(self.hass)
+        ent_reg = er.async_get(self.hass)
+        device = dev_reg.async_get(device_id)
+        device_label = (
+            (device.name_by_user or device.name or device_id)
+            if device is not None
+            else device_id
+        )
+
+        actions: list[str] = []
+        mqtt_topic: str | None = None
+        event_entity_id: str | None = None
+
+        # 1. Query HA Device Triggers (works for ALL Z2M switches even without event.* entities!)
+        try:
+            from homeassistant.components.device_automation import (
+                DeviceAutomationType,
+                async_get_device_automations,
+            )
+
+            triggers_map = await async_get_device_automations(
+                self.hass, DeviceAutomationType.TRIGGER, [device_id]
+            )
+            for trig in triggers_map.get(device_id, []):
+                if trig.get("domain") == "mqtt" and trig.get("type") == "action":
+                    act = str(trig.get("payload") or trig.get("subtype") or "").strip()
+                    if act and act not in actions:
+                        actions.append(act)
+                    if not mqtt_topic and trig.get("topic"):
+                        mqtt_topic = str(trig["topic"])
+                elif trig.get("subtype"):
+                    sub = str(trig["subtype"]).strip()
+                    if sub and sub not in actions:
+                        actions.append(sub)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 2. Inspect entities attached to this device (e.g., Z2M event.* entities)
+        for ent in er.async_entries_for_device(ent_reg, device_id):
+            if ent.domain == "event" and event_entity_id is None:
+                event_entity_id = ent.entity_id
+                st = self.hass.states.get(ent.entity_id)
+                if st is not None:
+                    for et in st.attributes.get("event_types") or []:
+                        et_str = str(et).strip()
+                        if et_str and et_str not in actions:
+                            actions.append(et_str)
+
+        # 3. Fallback MQTT topic from Z2M device identifier / name
+        if mqtt_topic is None and device is not None:
+            is_z2m = any(
+                dom == "mqtt" and str(ident).startswith("zigbee2mqtt_")
+                for dom, ident in device.identifiers
+            )
+            if is_z2m and device.name:
+                mqtt_topic = f"{z2m_base}/{device.name}/action"
+
+        if mqtt_topic:
+            resolved_source = INPUT_SOURCE_MQTT
+        elif event_entity_id:
+            resolved_source = INPUT_SOURCE_EVENT
+        else:
+            resolved_source = INPUT_SOURCE_MQTT
+            mqtt_topic = f"{z2m_base}/{device_label}/action"
+
+        return device_label, resolved_source, mqtt_topic, event_entity_id, actions
+
+    async def async_step_add_switch_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2 (Device mode): Pick a physical switch/remote device to auto-discover actions."""
+        assert self._pending_switch_room_id is not None
+
+        if user_input is not None:
+            device_id = str(user_input[CONF_SWITCH_DEVICE_ID])
+            z2m_base = str(
+                self._merged_settings().get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC)
+            )
+            (
+                label,
+                resolved_source,
+                mqtt_topic,
+                event_entity_id,
+                actions,
+            ) = await self._async_discover_device_switch_info(device_id, z2m_base)
+
+            self._pending_switch_device_label = label
+            self._pending_switch_resolved_source = resolved_source
+            self._pending_switch_resolved_topic = mqtt_topic
+            self._pending_switch_resolved_entity = event_entity_id
+            self._pending_switch_actions = actions
+            return await self.async_step_add_switch_action_rule()
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_SWITCH_DEVICE_ID): selector.DeviceSelector(
+                    selector.DeviceSelectorConfig()
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="add_switch_device",
+            data_schema=schema,
+        )
+
+    async def async_step_add_switch_action_rule(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 3 (Device mode): Map one discovered button action -> ZoneLight intent -> target."""
+        assert self._pending_switch_room_id is not None
+        opts = self._current_options_copy()
+        room_id = self._pending_switch_room_id
+
+        if user_input is not None:
+            action_name = str(user_input[CONF_SWITCH_ACTION]).strip().lower()
+            intent = str(user_input[CONF_SWITCH_INTENT])
+            target_light = (
+                str(user_input.get(CONF_TARGET_LIGHT_ENTITY_ID, "")).strip() or None
+            )
+            mqtt_topic = (
+                str(user_input.get(CONF_SWITCH_MQTT_TOPIC, "")).strip()
+                or self._pending_switch_resolved_topic
+            )
+            sw_entity = self._pending_switch_resolved_entity
+            source_type = self._pending_switch_resolved_source
+
+            existing_sw_ids = {s.get(CONF_SWITCH_ID) for s in opts[CONF_SWITCHES]} | {
+                s.get(CONF_SWITCH_ID) for s in self._pending_switch_rules
+            }
+            base_sw_id = _slugify(
+                f"{room_id}_{self._pending_switch_device_label}_{action_name}"
+            )
+            sw_id = base_sw_id
+            suffix = 2
+            while sw_id in existing_sw_ids:
+                sw_id = f"{base_sw_id}_{suffix}"
+                suffix += 1
+
+            self._pending_switch_rules.append(
+                {
+                    CONF_SWITCH_ID: sw_id,
+                    CONF_ROOM_ID: room_id,
+                    CONF_SWITCH_SOURCE_TYPE: source_type,
+                    CONF_SWITCH_ENTITY_ID: (
+                        sw_entity if source_type == INPUT_SOURCE_EVENT else None
+                    ),
+                    CONF_SWITCH_MQTT_TOPIC: (
+                        mqtt_topic if source_type == INPUT_SOURCE_MQTT else None
+                    ),
+                    CONF_TARGET_LIGHT_ENTITY_ID: target_light,
+                    CONF_EVENT_MAP: {action_name: intent},
+                    CONF_STRICT_EVENT_MAP: True,
+                }
+            )
+
+            if bool(user_input.get(CONF_SWITCH_ADD_ANOTHER, False)):
+                return await self.async_step_add_switch_action_rule()
+
+            opts[CONF_SWITCHES].extend(self._pending_switch_rules)
+            self._pending_switch_rules = []
+            self._pending_switch_room_id = None
+            self._pending_switch_source_type = None
+            return self.async_create_entry(title="", data=opts)
+
+        action_choices = self._pending_switch_actions or [
+            "single",
+            "double",
+            "triple",
+            "hold",
+            "single_left",
+            "double_left",
+            "single_right",
+            "double_right",
+            "on",
+            "off",
+        ]
+        # Exclude actions already mapped in this session from the default suggestion
+        mapped_so_far = {
+            next(iter(r[CONF_EVENT_MAP].keys()), "") for r in self._pending_switch_rules
+        }
+        default_action = next(
+            (a for a in action_choices if a not in mapped_so_far), action_choices[0]
+        )
+
+        room_lights = [
+            lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ROOM_ID) == room_id
+        ]
+        target_options = [
+            selector.SelectOptionDict(value="", label="Entire Room (default)")
+        ] + [
+            selector.SelectOptionDict(
+                value=lt[CONF_ENTITY_ID],
+                label=f"{lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])} ({lt[CONF_ENTITY_ID]})",
+            )
+            for lt in room_lights
+        ]
+
+        fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_SWITCH_ACTION, default=default_action
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=action_choices,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(
+                CONF_SWITCH_INTENT, default=INTENT_TOGGLE
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        INTENT_TOGGLE,
+                        INTENT_TURN_ON,
+                        INTENT_TURN_OFF,
+                        INTENT_NEXT_PHASE,
+                        INTENT_PREV_PHASE,
+                        INTENT_FORCE_DAY,
+                        INTENT_RESET_OVERRIDE,
+                        INTENT_BRIGHTEN,
+                        INTENT_DIM,
+                    ],
+                    translation_key="switch_intent",
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_TARGET_LIGHT_ENTITY_ID, default=""
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=target_options,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+        }
+        if self._pending_switch_resolved_source == INPUT_SOURCE_MQTT:
+            fields[
+                vol.Optional(
+                    CONF_SWITCH_MQTT_TOPIC,
+                    default=self._pending_switch_resolved_topic or "",
+                )
+            ] = str
+        fields[vol.Optional(CONF_SWITCH_ADD_ANOTHER, default=False)] = bool
+
+        return self.async_show_form(
+            step_id="add_switch_action_rule",
+            data_schema=vol.Schema(fields),
+            description_placeholders={
+                "device_name": self._pending_switch_device_label,
+                "discovered_count": str(len(self._pending_switch_actions)),
+                "rules_added": str(len(self._pending_switch_rules)),
+            },
+        )
 
     async def async_step_add_switch_details(
         self, user_input: dict[str, Any] | None = None
@@ -1212,16 +1489,19 @@ class ZoneLightOptionsFlow(OptionsFlow):
             ]
             return self.async_create_entry(title="", data=opts)
 
-        sw_options = [
-            selector.SelectOptionDict(
-                value=sw[CONF_SWITCH_ID],
-                label=(
-                    f"{sw[CONF_SWITCH_ID]} "
-                    f"({sw.get(CONF_SWITCH_ENTITY_ID) or sw.get(CONF_SWITCH_MQTT_TOPIC) or sw[CONF_SWITCH_SOURCE_TYPE]})"
-                ),
+        sw_options = []
+        for sw in switches:
+            ev_map = sw.get(CONF_EVENT_MAP) or {}
+            map_str = ", ".join(f"{k}→{v}" for k, v in ev_map.items())
+            src = (
+                sw.get(CONF_SWITCH_ENTITY_ID)
+                or sw.get(CONF_SWITCH_MQTT_TOPIC)
+                or sw[CONF_SWITCH_SOURCE_TYPE]
             )
-            for sw in switches
-        ]
+            label = f"{sw[CONF_SWITCH_ID]} ({src})" + (f" [{map_str}]" if map_str else "")
+            sw_options.append(
+                selector.SelectOptionDict(value=sw[CONF_SWITCH_ID], label=label)
+            )
         return self.async_show_form(
             step_id="delete_switch",
             data_schema=vol.Schema(

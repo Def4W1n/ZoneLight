@@ -146,6 +146,34 @@
           "source_type": "Select how Home Assistant receives button events from this switch."
         }
       },
+      "add_switch_device": {
+        "title": "Select Switch / Remote Device (Step 2)",
+        "description": "Pick your physical switch or remote from Home Assistant. ZoneLight automatically discovers its Z2M MQTT topic and all supported button actions.",
+        "data": {
+          "device_id": "Switch / Remote Device"
+        },
+        "data_description": {
+          "device_id": "Choose any Zigbee2MQTT / Home Assistant switch or remote device."
+        }
+      },
+      "add_switch_action_rule": {
+        "title": "Map Button Action: {device_name}",
+        "description": "Discovered **{discovered_count}** actions from **{device_name}** (rules queued so far: {rules_added}). Pick one button action, choose what ZoneLight should do, and optionally check 'Add another' to map more buttons on the same switch.",
+        "data": {
+          "action_name": "Button Action",
+          "intent": "ZoneLight Action",
+          "target_light_entity_id": "Target Light / Group",
+          "mqtt_topic": "MQTT Action Topic (auto-filled)",
+          "add_another": "Add another button / action on this same switch"
+        },
+        "data_description": {
+          "action_name": "Exact button action reported by this switch (e.g., single_left, double_right). You can also type a custom action name.",
+          "intent": "What ZoneLight should execute when this button action fires.",
+          "target_light_entity_id": "Used by Toggle / Turn On / Turn Off. Leave as Entire Room to control all lights in the room, or pick a specific light/group.",
+          "mqtt_topic": "Auto-detected Z2M action topic (edit only if your topic differs).",
+          "add_another": "Check this to immediately map another button on the same switch before saving."
+        }
+      },
       "add_switch_details": {
         "title": "Switch Binding Details (Step 2)",
         "description": "Select the switch entity or MQTT topic and optionally narrow single-press toggling to one specific light.",
@@ -311,6 +339,7 @@
     },
     "switch_source_type": {
       "options": {
+        "device": "Physical Switch / Remote Device (Auto-detect Z2M actions — Recommended)",
         "event": "Home Assistant Event entity (Z2M event.*)",
         "sensor": "Sensor / Binary Sensor / Input Select entity",
         "mqtt": "Raw MQTT Action Topic (zigbee2mqtt/.../action)"
@@ -319,9 +348,12 @@
     "switch_intent": {
       "options": {
         "toggle": "Toggle Light / Room",
+        "turn_on": "Turn On Light / Room (Active Phase)",
+        "turn_off": "Turn Off Light / Room",
         "next_phase": "Next Circadian Phase",
         "prev_phase": "Previous Circadian Phase",
         "force_day": "Force Day Phase (Full Light)",
+        "reset_override": "Reset Manual Override (Back to AUTO)",
         "brighten": "Brighten (v0.2)",
         "dim": "Dim (v0.2)"
       }

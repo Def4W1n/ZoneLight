@@ -55,6 +55,11 @@ CONF_SWITCH_ID: Final[str] = "switch_id"
 CONF_SWITCH_SOURCE_TYPE: Final[str] = "source_type"
 CONF_SWITCH_ENTITY_ID: Final[str] = "entity_id"
 CONF_SWITCH_MQTT_TOPIC: Final[str] = "mqtt_topic"
+CONF_SWITCH_DEVICE_ID: Final[str] = "device_id"
+CONF_SWITCH_ACTION: Final[str] = "action_name"
+CONF_SWITCH_INTENT: Final[str] = "intent"
+CONF_SWITCH_ADD_ANOTHER: Final[str] = "add_another"
+CONF_STRICT_EVENT_MAP: Final[str] = "strict_event_map"
 CONF_TARGET_LIGHT_ENTITY_ID: Final[str] = "target_light_entity_id"
 CONF_EVENT_MAP: Final[str] = "event_map"
 CONF_SINGLE_INTENT: Final[str] = "single_intent"
@@ -84,17 +89,21 @@ CAPABILITY_COLOR_TEMP: Final[str] = "color_temp"
 CAPABILITY_COLOR: Final[str] = "color"
 
 # Input source types
+INPUT_SOURCE_DEVICE: Final[str] = "device"
 INPUT_SOURCE_EVENT: Final[str] = "event"
 INPUT_SOURCE_MQTT: Final[str] = "mqtt"
 INPUT_SOURCE_SENSOR: Final[str] = "sensor"
 
 # Abstract switch intents
 INTENT_TOGGLE: Final[str] = "toggle"
+INTENT_TURN_ON: Final[str] = "turn_on"
+INTENT_TURN_OFF: Final[str] = "turn_off"
 INTENT_NEXT_PHASE: Final[str] = "next_phase"
 INTENT_PREV_PHASE: Final[str] = "prev_phase"
 INTENT_BRIGHTEN: Final[str] = "brighten"
 INTENT_DIM: Final[str] = "dim"
 INTENT_FORCE_DAY: Final[str] = "force_day"
+INTENT_RESET_OVERRIDE: Final[str] = "reset_override"
 
 # Well-known default phase ID for emergency / nursery full-light override
 PHASE_DAY: Final[str] = "day"

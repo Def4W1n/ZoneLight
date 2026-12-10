@@ -146,6 +146,34 @@
           "source_type": "Zvolte, jakým způsobem Home Assistant přijímá události z tohoto vypínače."
         }
       },
+      "add_switch_device": {
+        "title": "Výběr vypínače / ovladače (Krok 2)",
+        "description": "Vyberte fyzický vypínač nebo ovladač z Home Assistanta. ZoneLight sám zjistí jeho Z2M MQTT topic i všechny akce tlačítek, které umí.",
+        "data": {
+          "device_id": "Zařízení vypínače / ovladače"
+        },
+        "data_description": {
+          "device_id": "Vyberte libovolný Zigbee2MQTT nebo HA vypínač / dálkový ovladač."
+        }
+      },
+      "add_switch_action_rule": {
+        "title": "Mapování tlačítka: {device_name}",
+        "description": "U zařízení **{device_name}** zjištěno **{discovered_count}** akcí (připravených pravidel: {rules_added}). Vyberte jednu akci tlačítka, co má ZoneLight udělat, a případně zaškrtněte 'Přidat další tlačítko' pro okamžité namapování dalšího tlačítka na stejném vypínači.",
+        "data": {
+          "action_name": "Akce tlačítka",
+          "intent": "Akce v ZoneLight",
+          "target_light_entity_id": "Cílové světlo / skupina",
+          "mqtt_topic": "MQTT action topic (automaticky vyplněno)",
+          "add_another": "Přidat další tlačítko / akci na tomto stejném vypínači"
+        },
+        "data_description": {
+          "action_name": "Přesná akce, kterou tento vypínač posílá (např. single_left, double_right). Můžete případně dopsat i vlastní název.",
+          "intent": "Co má ZoneLight provést po stisku této akce.",
+          "target_light_entity_id": "Používá se pro Přepnout / Zapnout / Vypnout. Ponechte Celá místnost, nebo vyberte konkrétní světlo / skupinu.",
+          "mqtt_topic": "Automaticky zjištěný Z2M topic (upravujte jen pokud se liší).",
+          "add_another": "Zaškrtněte pro okamžité přidání dalšího tlačítka téhož vypínače bez opakování výběru zařízení."
+        }
+      },
       "add_switch_details": {
         "title": "Detail připojení vypínače (Krok 2)",
         "description": "Vyberte entitu vypínače nebo MQTT topic a případně omezte 1× stisk jen na jedno konkrétní světlo.",
@@ -311,6 +339,7 @@
     },
     "switch_source_type": {
       "options": {
+        "device": "Fyzický vypínač / ovladač (Autodetekce Z2M akcí — Doporučeno)",
         "event": "Entita Event v HA (Z2M event.*)",
         "sensor": "Senzor / Binární senzor / Input Select",
         "mqtt": "Přímý MQTT action topic (zigbee2mqtt/.../action)"
@@ -319,9 +348,12 @@
     "switch_intent": {
       "options": {
         "toggle": "Přepnout světlo / místnost",
+        "turn_on": "Zapnout světlo / místnost (aktuální fáze)",
+        "turn_off": "Vypnout světlo / místnost",
         "next_phase": "Další cirkadiánní fáze",
         "prev_phase": "Předchozí cirkadiánní fáze",
         "force_day": "Okamžité denní svícení (plný jas)",
+        "reset_override": "Zrušit manuální přepis (zpět na AUTO)",
         "brighten": "Zesílit jas (v0.2)",
         "dim": "Ztlumit jas (v0.2)"
       }

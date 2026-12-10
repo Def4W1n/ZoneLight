@@ -563,3 +563,116 @@ async def test_diacritic_slugify_edit_light_and_phase_schedule_ui(
     assert res["data"][CONF_HYBRID_BOUNDS]["night_start"] == "22:45:00"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_device_switch_flow_auto_discovers_z2m_topic_and_maps_multiple_buttons(
+    hass: HomeAssistant,
+) -> None:
+    """Device-picker switch flow auto-fills Z2M action topic and maps multiple buttons in 1 session."""
+    from custom_components.zonelight.const import (
+        CONF_EVENT_MAP,
+        CONF_STRICT_EVENT_MAP,
+        CONF_SWITCH_ACTION,
+        CONF_SWITCH_ADD_ANOTHER,
+        CONF_SWITCH_DEVICE_ID,
+        CONF_SWITCH_INTENT,
+        INPUT_SOURCE_DEVICE,
+        INTENT_NEXT_PHASE,
+        INTENT_TOGGLE,
+    )
+
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20.0, "rising": True})
+    hass.states.async_set("light.lustr_1", "off", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.lampy_1", "off", {"supported_color_modes": ["color_temp"]})
+
+    # Register a fake Z2M switch device in HA Device Registry
+    mqtt_entry = MockConfigEntry(domain="mqtt", title="MQTT", data={})
+    mqtt_entry.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    sw_dev = dev_reg.async_get_or_create(
+        config_entry_id=mqtt_entry.entry_id,
+        identifiers={("mqtt", "zigbee2mqtt_0x54ef441001676301")},
+        name="Switch_LivingRoom_All",
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL, CONF_QUEUE_DELAY_MS: 0},
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "living", CONF_ROOM_NAME: "Living"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.lustr_1",
+                    CONF_LIGHT_NAME: "Lustr",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                },
+                {
+                    CONF_ROOM_ID: "living",
+                    CONF_ENTITY_ID: "light.lampy_1",
+                    CONF_LIGHT_NAME: "Lampy",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                },
+            ],
+            CONF_SWITCHES: [],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Step 1: Pick Room + Device mode
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "add_switch"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {CONF_ROOM_ID: "living", CONF_SWITCH_SOURCE_TYPE: INPUT_SOURCE_DEVICE},
+    )
+    assert res["step_id"] == "add_switch_device"
+
+    # Step 2: Select the Z2M switch device
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {CONF_SWITCH_DEVICE_ID: sw_dev.id}
+    )
+    assert res["step_id"] == "add_switch_action_rule"
+
+    # Step 3a: Map single_left -> toggle (light.lustr_1) + add_another=True
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {
+            CONF_SWITCH_ACTION: "single_left",
+            CONF_SWITCH_INTENT: INTENT_TOGGLE,
+            CONF_TARGET_LIGHT_ENTITY_ID: "light.lustr_1",
+            CONF_SWITCH_ADD_ANOTHER: True,
+        },
+    )
+    assert res["step_id"] == "add_switch_action_rule"
+
+    # Step 3b: Map double_left -> next_phase + add_another=False -> finishes!
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {
+            CONF_SWITCH_ACTION: "double_left",
+            CONF_SWITCH_INTENT: INTENT_NEXT_PHASE,
+            CONF_TARGET_LIGHT_ENTITY_ID: "",
+            CONF_SWITCH_ADD_ANOTHER: False,
+        },
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    saved = res["data"][CONF_SWITCHES]
+    assert len(saved) == 2
+    assert saved[0][CONF_SWITCH_MQTT_TOPIC] == "zigbee2mqtt/Switch_LivingRoom_All/action"
+    assert saved[0][CONF_EVENT_MAP] == {"single_left": INTENT_TOGGLE}
+    assert saved[0][CONF_TARGET_LIGHT_ENTITY_ID] == "light.lustr_1"
+    assert saved[0][CONF_STRICT_EVENT_MAP] is True
+
+    assert saved[1][CONF_SWITCH_MQTT_TOPIC] == "zigbee2mqtt/Switch_LivingRoom_All/action"
+    assert saved[1][CONF_EVENT_MAP] == {"double_left": INTENT_NEXT_PHASE}
+    assert saved[1][CONF_STRICT_EVENT_MAP] is True
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

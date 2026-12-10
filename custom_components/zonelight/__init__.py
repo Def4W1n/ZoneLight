@@ -35,6 +35,7 @@ from .const import (
     CONF_ROOM_ID,
     CONF_ROOM_NAME,
     CONF_ROOMS,
+    CONF_STRICT_EVENT_MAP,
     CONF_SWITCH_ENTITY_ID,
     CONF_SWITCH_ID,
     CONF_SWITCH_MQTT_TOPIC,
@@ -218,6 +219,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZoneLightConfigEntry) ->
             event_map={
                 str(k): str(v) for k, v in (raw_sw.get(CONF_EVENT_MAP) or {}).items()
             },
+            strict_event_map=bool(raw_sw.get(CONF_STRICT_EVENT_MAP, False)),
         )
         await input_manager.async_bind_switch(sw_cfg)
 

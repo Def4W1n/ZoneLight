@@ -41,8 +41,14 @@ DEFAULT_EVENT_TO_INTENT: dict[str, InputIntent] = {
 def translate_raw_event(
     raw_action: str | None,
     custom_map: dict[str, str] | None = None,
+    *,
+    strict: bool = False,
 ) -> InputIntent | None:
-    """Translate a raw hardware action string into an abstract InputIntent."""
+    """Translate a raw hardware action string into an abstract InputIntent.
+
+    When `strict=True` (per-button action rules), only actions explicitly listed in
+    `custom_map` match — preventing e.g. `single_right` from triggering a `single_left` rule.
+    """
     if not raw_action:
         return None
     normalized = raw_action.strip().lower()
@@ -51,6 +57,8 @@ def translate_raw_event(
             return InputIntent(custom_map[normalized])
         except ValueError:
             return None
+    if strict:
+        return None
     return DEFAULT_EVENT_TO_INTENT.get(normalized)
 
 
@@ -117,6 +125,7 @@ class InputAdapterManager:
             intent = translate_raw_event(
                 str(raw_action) if raw_action is not None else None,
                 cfg.event_map,
+                strict=cfg.strict_event_map,
             )
             if intent is not None:
                 self._hass.async_create_task(self.async_dispatch_intent(cfg, intent))
@@ -137,7 +146,9 @@ class InputAdapterManager:
             payload = msg.payload
             if isinstance(payload, bytes):
                 payload = payload.decode("utf-8", errors="ignore")
-            intent = translate_raw_event(str(payload), cfg.event_map)
+            intent = translate_raw_event(
+                str(payload), cfg.event_map, strict=cfg.strict_event_map
+            )
             if intent is not None:
                 self._hass.async_create_task(self.async_dispatch_intent(cfg, intent))
 
@@ -178,12 +189,24 @@ class InputAdapterManager:
                 await self._toggle_light_callback(cfg.target_light_entity_id)
             else:
                 await room.async_toggle_room()
+        elif intent == InputIntent.TURN_ON:
+            if cfg.target_light_entity_id:
+                await room.async_turn_on_light(cfg.target_light_entity_id)
+            else:
+                await room.async_turn_on_room()
+        elif intent == InputIntent.TURN_OFF:
+            if cfg.target_light_entity_id:
+                await room.async_turn_off_light(cfg.target_light_entity_id)
+            else:
+                await room.async_turn_off_room()
         elif intent == InputIntent.NEXT_PHASE:
             await room.async_next_phase()
         elif intent == InputIntent.PREV_PHASE:
             await room.async_prev_phase()
         elif intent == InputIntent.FORCE_DAY:
             await room.async_force_day_phase(turn_on_lights=True)
+        elif intent == InputIntent.RESET_OVERRIDE:
+            await room.async_reset_override()
         elif intent in (InputIntent.DIM_START, InputIntent.BRIGHTEN, InputIntent.DIM):
             # v0.2 extension hook: smooth hold dimming start / step
             _LOGGER.debug(

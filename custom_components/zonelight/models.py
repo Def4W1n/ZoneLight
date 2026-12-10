@@ -65,11 +65,14 @@ class InputIntent(StrEnum):
     """Layer 3 abstract intents produced by physical switch adapters."""
 
     TOGGLE = "toggle"
+    TURN_ON = "turn_on"
+    TURN_OFF = "turn_off"
     NEXT_PHASE = "next_phase"
     PREV_PHASE = "prev_phase"
     BRIGHTEN = "brighten"
     DIM = "dim"
     FORCE_DAY = "force_day"
+    RESET_OVERRIDE = "reset_override"
     # v0.2 extension hooks for smooth hold/release dimming
     DIM_START = "dim_start"
     DIM_STOP = "dim_stop"
@@ -143,6 +146,7 @@ class SwitchConfig:
     mqtt_topic: str | None = None
     target_light_entity_id: str | None = None
     event_map: dict[str, str] = field(default_factory=dict)
+    strict_event_map: bool = False
 
 
 @dataclass(frozen=True, slots=True)

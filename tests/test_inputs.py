@@ -128,3 +128,104 @@ async def test_switch_force_day_intent_invokes_force_day_phase(
     assert capture_service_calls["light.turn_on"][0]["entity_id"] == "light.crib_lamp"
     assert capture_service_calls["light.turn_on"][0]["brightness"] == 255
     assert capture_service_calls["light.turn_on"][0]["color_temp_kelvin"] == 5000
+
+
+async def test_strict_per_button_rules_isolate_left_and_right_buttons(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Two-gang switch rules with strict_event_map only fire for their exact action."""
+    from custom_components.zonelight.const import (
+        INTENT_RESET_OVERRIDE,
+        INTENT_TURN_OFF,
+        INTENT_TURN_ON,
+    )
+    from custom_components.zonelight.drivers import ParameterDriver
+    from custom_components.zonelight.models import LightConfig
+    from custom_components.zonelight.queue import ZigbeeCommandQueue
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+    room = RoomController(hass, RoomConfig(room_id="lr", name="LR"), registry)
+    room.bind_light(LightConfig("light.lustr", "lr", "Lustr", "parameter"), driver)
+    room.bind_light(LightConfig("light.lampy", "lr", "Lampy", "parameter"), driver)
+    hass.states.async_set("light.lustr", "off", {"supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.lampy", "off", {"supported_color_modes": ["color_temp"]})
+
+    manager = InputAdapterManager(hass, {"lr": room})
+    rule_left = SwitchConfig(
+        switch_id="sw_left",
+        room_id="lr",
+        source_type=INPUT_SOURCE_EVENT,
+        entity_id="event.aqara_2gang",
+        target_light_entity_id="light.lustr",
+        event_map={"single_left": INTENT_TURN_ON},
+        strict_event_map=True,
+    )
+    rule_right = SwitchConfig(
+        switch_id="sw_right",
+        room_id="lr",
+        source_type=INPUT_SOURCE_EVENT,
+        entity_id="event.aqara_2gang",
+        target_light_entity_id="light.lampy",
+        event_map={"single_right": INTENT_TURN_ON},
+        strict_event_map=True,
+    )
+    rule_off = SwitchConfig(
+        switch_id="sw_off",
+        room_id="lr",
+        source_type=INPUT_SOURCE_EVENT,
+        entity_id="event.aqara_2gang",
+        event_map={"double_right": INTENT_TURN_OFF},
+        strict_event_map=True,
+    )
+    rule_reset = SwitchConfig(
+        switch_id="sw_reset",
+        room_id="lr",
+        source_type=INPUT_SOURCE_EVENT,
+        entity_id="event.aqara_2gang",
+        event_map={"hold_left": INTENT_RESET_OVERRIDE},
+        strict_event_map=True,
+    )
+    for r in (rule_left, rule_right, rule_off, rule_reset):
+        await manager.async_bind_switch(r)
+
+    try:
+        # Boot state
+        hass.states.async_set(
+            "event.aqara_2gang", "2026-12-10T21:00:00+00:00", {"event_type": "single_left"}
+        )
+        await hass.async_block_till_done()
+
+        # Press single_right -> ONLY rule_right fires (turns on light.lampy, NOT light.lustr!)
+        hass.states.async_set(
+            "event.aqara_2gang", "2026-12-10T21:00:05+00:00", {"event_type": "single_right"}
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert [c["entity_id"] for c in capture_service_calls["light.turn_on"]] == [
+            "light.lampy"
+        ]
+
+        # Press double_right -> turns off room
+        hass.states.async_set(
+            "event.aqara_2gang", "2026-12-10T21:00:10+00:00", {"event_type": "double_right"}
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_off"]) == 2
+
+        # Activate override then press hold_left -> resets override back to AUTO
+        await room.async_set_phase("day")
+        assert room.is_override_active is True
+        hass.states.async_set(
+            "event.aqara_2gang", "2026-12-10T21:00:15+00:00", {"event_type": "hold_left"}
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert room.is_override_active is False
+    finally:
+        manager.async_unload()
+        await queue.stop()

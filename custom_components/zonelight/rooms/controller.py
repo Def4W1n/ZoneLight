@@ -784,49 +784,82 @@ class RoomController:
 
         return updated
 
+    async def async_turn_on_light(self, entity_id: str) -> None:
+        """Turn on a single bound light (or zone_group respecting custom member profiles)."""
+        entry = self._lights.get(entity_id)
+        if entry is None:
+            return
+        light_cfg, driver = entry
+        context = self.effective_context
+        self.clear_turn_off_lockout(entity_id)
+        self.clear_manual_dim(entity_id)
+        self.record_internal_turn_on(entity_id)
+        if self.has_custom_member_profiles(light_cfg, context.phase_id):
+            await self.async_turn_on_zone_group_members(
+                light_cfg, context, priority=CommandPriority.HIGH
+            )
+            return
+        await driver.async_apply_context(
+            light_cfg, context, priority=CommandPriority.HIGH
+        )
+
+    async def async_turn_off_light(self, entity_id: str) -> None:
+        """Turn off a single bound light (or zone_group) with Anti-Zombie lockout."""
+        entry = self._lights.get(entity_id)
+        if entry is None:
+            return
+        light_cfg, driver = entry
+        self.record_turn_off(entity_id)
+        await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
+
+    async def async_turn_off_room(self) -> None:
+        """Turn off all lights in the room using largest-first zone_group coalescing."""
+        covered: set[str] = set()
+        for _size, entity_id, light_cfg, driver, _leaves, tree_covered in self._sorted_zone_groups():
+            if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
+                continue
+            self.record_turn_off(entity_id)
+            await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
+            covered.add(entity_id)
+            covered.update(tree_covered)
+        for entity_id, (light_cfg, driver) in self._lights.items():
+            if entity_id in covered or light_cfg.is_zone_group:
+                continue
+            self.record_turn_off(entity_id)
+            await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
+
+    async def async_turn_on_room(self) -> None:
+        """Turn on all lights in the room using largest-first coalescing (respecting custom profiles)."""
+        context = self.effective_context
+        covered: set[str] = set()
+        for _size, entity_id, light_cfg, driver, _leaves, tree_covered in self._sorted_zone_groups():
+            if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
+                continue
+            if self.has_custom_member_profiles(light_cfg, context.phase_id):
+                continue
+            self.clear_turn_off_lockout(entity_id)
+            self.record_internal_turn_on(entity_id)
+            await driver.async_apply_context(
+                light_cfg, context, priority=CommandPriority.HIGH
+            )
+            covered.add(entity_id)
+            covered.update(tree_covered)
+        for entity_id, (light_cfg, driver) in self._lights.items():
+            if entity_id in covered or light_cfg.is_zone_group:
+                continue
+            self.clear_turn_off_lockout(entity_id)
+            self.record_internal_turn_on(entity_id)
+            await driver.async_apply_context(
+                light_cfg, context, priority=CommandPriority.HIGH
+            )
+
     async def async_toggle_room(self) -> None:
         """Toggle the entire room using largest-first zone_group coalescing (zero duplicates)."""
         any_on = any(self._is_light_effectively_on(eid) for eid in self._lights)
-        covered: set[str] = set()
-
-        # Sort zone_groups largest-first so a parent group covers nested sub-groups & bulbs
-        zone_groups = self._sorted_zone_groups()
-
         if any_on:
-            for _size, entity_id, light_cfg, driver, _leaves, tree_covered in zone_groups:
-                if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
-                    continue
-                self.record_turn_off(entity_id)
-                await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
-                covered.add(entity_id)
-                covered.update(tree_covered)
-            for entity_id, (light_cfg, driver) in self._lights.items():
-                if entity_id in covered or light_cfg.is_zone_group:
-                    continue
-                self.record_turn_off(entity_id)
-                await driver.async_turn_off(light_cfg, priority=CommandPriority.HIGH)
+            await self.async_turn_off_room()
         else:
-            context = self.effective_context
-            for _size, entity_id, light_cfg, driver, _leaves, tree_covered in zone_groups:
-                if entity_id in covered or (tree_covered and tree_covered.issubset(covered)):
-                    continue
-                if self.has_custom_member_profiles(light_cfg, context.phase_id):
-                    continue
-                self.clear_turn_off_lockout(entity_id)
-                self.record_internal_turn_on(entity_id)
-                await driver.async_apply_context(
-                    light_cfg, context, priority=CommandPriority.HIGH
-                )
-                covered.add(entity_id)
-                covered.update(tree_covered)
-            for entity_id, (light_cfg, driver) in self._lights.items():
-                if entity_id in covered or light_cfg.is_zone_group:
-                    continue
-                self.clear_turn_off_lockout(entity_id)
-                self.record_internal_turn_on(entity_id)
-                await driver.async_apply_context(
-                    light_cfg, context, priority=CommandPriority.HIGH
-                )
+            await self.async_turn_on_room()
 
     def diagnostic_snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable runtime snapshot of this room for HA Diagnostics."""
