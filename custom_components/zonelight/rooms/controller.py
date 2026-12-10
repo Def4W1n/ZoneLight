@@ -595,15 +595,16 @@ class RoomController:
         """
         if not light_cfg.is_zone_group or light_cfg.driver_type != DRIVER_PARAMETER:
             return False
+        group_profile = light_cfg.custom_phase_params.get(phase_id)
         _leaves, covered = self._expand_zone_group_tree(light_cfg)
         for member_eid in covered:
             entry = self._lights.get(member_eid)
             if entry is None:
                 continue
             member_cfg = entry[0]
-            if phase_id in member_cfg.custom_phase_params:
-                return True
             if member_cfg.driver_type != DRIVER_PARAMETER:
+                return True
+            if member_cfg.custom_phase_params.get(phase_id) != group_profile:
                 return True
         return False
 

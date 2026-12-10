@@ -1027,3 +1027,75 @@ async def test_parameter_zone_group_respects_per_bulb_custom_phase_params(
         assert calls_direct[1]["hs_color"] == [33.2, 100.0]
     finally:
         await queue.stop()
+
+
+async def test_parameter_zone_group_coalesces_when_all_members_share_identical_custom_params(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """When group and all members share identical custom_phase_params, send 1 single group command."""
+    from custom_components.zonelight.const import (
+        LIGHT_ROLE_INDIVIDUAL,
+        LIGHT_ROLE_ZONE_GROUP,
+    )
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    shared_night = {"night": {"brightness": 64, "color_temp_kelvin": 1801}}
+    room = RoomController(hass, RoomConfig(room_id="lr", name="LR"), registry)
+    lamp_1 = LightConfig(
+        "light.lr_1",
+        "lr",
+        "Lamp 1",
+        "parameter",
+        LIGHT_ROLE_INDIVIDUAL,
+        custom_phase_params=dict(shared_night),
+    )
+    lamp_2 = LightConfig(
+        "light.lr_2",
+        "lr",
+        "Lamp 2",
+        "parameter",
+        LIGHT_ROLE_INDIVIDUAL,
+        custom_phase_params=dict(shared_night),
+    )
+    lr_all = LightConfig(
+        "light.lr_all",
+        "lr",
+        "LR All",
+        "parameter",
+        LIGHT_ROLE_ZONE_GROUP,
+        ("light.lr_1", "light.lr_2"),
+        custom_phase_params=dict(shared_night),
+    )
+    for cfg in (lamp_1, lamp_2, lr_all):
+        room.bind_light(cfg, driver)
+        hass.states.async_set(
+            cfg.entity_id,
+            "off",
+            {
+                "supported_color_modes": ["color_temp", "xy"],
+                "min_color_temp_kelvin": 1800,
+                "max_color_temp_kelvin": 6500,
+            },
+        )
+
+    try:
+        await room.async_set_phase("night")
+        await queue.wait_until_idle()
+        capture_service_calls["light.turn_on"].clear()
+
+        assert room.has_custom_member_profiles(lr_all, "night") is False
+        await room.async_turn_on_light("light.lr_all")
+        await queue.wait_until_idle()
+
+        calls = list(capture_service_calls["light.turn_on"])
+        assert len(calls) == 1
+        assert calls[0]["entity_id"] == "light.lr_all"
+        assert calls[0]["brightness"] == 64
+        assert calls[0]["color_temp_kelvin"] == 1801
+    finally:
+        await queue.stop()
