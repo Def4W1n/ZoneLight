@@ -71,9 +71,12 @@ class InputIntent(StrEnum):
     PREV_PHASE = "prev_phase"
     BRIGHTEN = "brighten"
     DIM = "dim"
+    DIM_UP_START = "dim_up_start"
+    DIM_DOWN_START = "dim_down_start"
+    DIM_TOGGLE_START = "dim_toggle_start"
     FORCE_DAY = "force_day"
     RESET_OVERRIDE = "reset_override"
-    # v0.2 extension hooks for smooth hold/release dimming
+    # Legacy alias kept for backward compatibility (maps to 1-button toggle-direction hold)
     DIM_START = "dim_start"
     DIM_STOP = "dim_stop"
 

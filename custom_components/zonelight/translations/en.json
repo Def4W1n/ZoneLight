@@ -354,8 +354,12 @@
         "prev_phase": "Previous Circadian Phase",
         "force_day": "Force Day Phase (Full Light)",
         "reset_override": "Reset Manual Override (Back to AUTO)",
-        "brighten": "Brighten (v0.2)",
-        "dim": "Dim (v0.2)"
+        "brighten": "Brighten (+20%, keep color)",
+        "dim": "Dim (-20%, keep color)",
+        "dim_up_start": "Smooth Brighten — Start (hold)",
+        "dim_down_start": "Smooth Dim — Start (hold)",
+        "dim_toggle_start": "Smooth Dimming — Alternate Up/Down (1-button hold)",
+        "dim_stop": "Smooth Dimming — Stop (release)"
       }
     },
     "calibration_action": {

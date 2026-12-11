@@ -24,6 +24,6 @@
 - [x] Implement 3 Proxy Light roles (`individual`, `fixture_group`, `zone_group`) with recursive nested group coalescing & explicit `member_entity_ids`
 - [x] Implement UI editors for Proxy Lights, Phase defaults (brightness/Kelvin), Fixed/Hybrid schedules, preset override timeout, and External Turn-On Sync
 - [ ] Implement `InterpolatedCurve(BaseCurveStrategy)` using `LightStateContext.progress` and `next_phase_id` for smooth continuous transitions
-- [ ] Implement `InputIntent.DIM_START` and `InputIntent.DIM_STOP` smooth hold/release dimming loops
+- [x] Implement `InputIntent.BRIGHTEN` / `DIM` step dimming and `DIM_UP_START` / `DIM_DOWN_START` / `DIM_STOP` smooth hold/release dimming loops (brightness-only, preserving active warm color)
 - [x] Batch room calibration option in the Scene Calibration Wizard
 - [ ] Adaptive backoff on Z2M coordinator timeouts

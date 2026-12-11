@@ -354,8 +354,12 @@
         "prev_phase": "Předchozí cirkadiánní fáze",
         "force_day": "Okamžité denní svícení (plný jas)",
         "reset_override": "Zrušit manuální přepis (zpět na AUTO)",
-        "brighten": "Zesílit jas (v0.2)",
-        "dim": "Ztlumit jas (v0.2)"
+        "brighten": "Zesílit jas (+20 %, zachovat barvu)",
+        "dim": "Ztlumit jas (-20 %, zachovat barvu)",
+        "dim_up_start": "Plynulé zesílení jasu — Start (podržení)",
+        "dim_down_start": "Plynulé ztlumení jasu — Start (podržení)",
+        "dim_toggle_start": "Plynulé stmívání — Střídat směr nahoru/dolů (1 tlačítko)",
+        "dim_stop": "Plynulé stmívání — Stop (puštění)"
       }
     },
     "calibration_action": {

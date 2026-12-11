@@ -10,7 +10,7 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
-from ..const import INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT
+from ..const import DEFAULT_DIM_STEP_PCT, INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT
 from ..models import InputIntent, SwitchConfig
 from ..rooms.controller import RoomController
 from ..trace import EventTraceBuffer
@@ -31,8 +31,8 @@ DEFAULT_EVENT_TO_INTENT: dict[str, InputIntent] = {
     "hold": InputIntent.DIM_START,
     "hold_left": InputIntent.DIM_START,
     "hold_right": InputIntent.DIM_START,
-    "brightness_move_up": InputIntent.DIM_START,
-    "brightness_move_down": InputIntent.DIM_START,
+    "brightness_move_up": InputIntent.DIM_UP_START,
+    "brightness_move_down": InputIntent.DIM_DOWN_START,
     "release": InputIntent.DIM_STOP,
     "brightness_stop": InputIntent.DIM_STOP,
 }
@@ -207,16 +207,32 @@ class InputAdapterManager:
             await room.async_force_day_phase(turn_on_lights=True)
         elif intent == InputIntent.RESET_OVERRIDE:
             await room.async_reset_override()
-        elif intent in (InputIntent.DIM_START, InputIntent.BRIGHTEN, InputIntent.DIM):
-            # v0.2 extension hook: smooth hold dimming start / step
-            _LOGGER.debug(
-                "Switch '%s' emitted %s (stubbed for v0.2)", cfg.switch_id, intent
+        elif intent == InputIntent.BRIGHTEN:
+            await room.async_step_brightness(
+                DEFAULT_DIM_STEP_PCT,
+                target_light_entity_id=cfg.target_light_entity_id,
+            )
+        elif intent == InputIntent.DIM:
+            await room.async_step_brightness(
+                -DEFAULT_DIM_STEP_PCT,
+                target_light_entity_id=cfg.target_light_entity_id,
+            )
+        elif intent == InputIntent.DIM_UP_START:
+            await room.async_start_dimming(
+                +1,
+                target_light_entity_id=cfg.target_light_entity_id,
+            )
+        elif intent == InputIntent.DIM_DOWN_START:
+            await room.async_start_dimming(
+                -1,
+                target_light_entity_id=cfg.target_light_entity_id,
+            )
+        elif intent in (InputIntent.DIM_TOGGLE_START, InputIntent.DIM_START):
+            await room.async_start_dimming_toggle(
+                target_light_entity_id=cfg.target_light_entity_id,
             )
         elif intent == InputIntent.DIM_STOP:
-            # v0.2 extension hook: smooth hold dimming stop
-            _LOGGER.debug(
-                "Switch '%s' emitted INTENT_DIM_STOP (stubbed for v0.2)", cfg.switch_id
-            )
+            room.async_stop_dimming()
 
     def async_unload(self) -> None:
         """Unsubscribe all physical switch listeners."""

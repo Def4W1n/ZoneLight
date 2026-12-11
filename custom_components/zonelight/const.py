@@ -102,8 +102,18 @@ INTENT_NEXT_PHASE: Final[str] = "next_phase"
 INTENT_PREV_PHASE: Final[str] = "prev_phase"
 INTENT_BRIGHTEN: Final[str] = "brighten"
 INTENT_DIM: Final[str] = "dim"
+INTENT_DIM_UP_START: Final[str] = "dim_up_start"
+INTENT_DIM_DOWN_START: Final[str] = "dim_down_start"
+INTENT_DIM_TOGGLE_START: Final[str] = "dim_toggle_start"
+INTENT_DIM_STOP: Final[str] = "dim_stop"
 INTENT_FORCE_DAY: Final[str] = "force_day"
 INTENT_RESET_OVERRIDE: Final[str] = "reset_override"
+
+# Dimming defaults (Zigbee-safe step & smooth hold loop parameters)
+DEFAULT_DIM_STEP_PCT: Final[int] = 20
+DEFAULT_SMOOTH_DIM_STEP_PCT: Final[int] = 15
+DEFAULT_SMOOTH_DIM_INTERVAL_S: Final[float] = 0.4
+DEFAULT_SMOOTH_DIM_MAX_DURATION_S: Final[float] = 10.0
 
 # Well-known default phase ID for emergency / nursery full-light override
 PHASE_DAY: Final[str] = "day"

@@ -16,7 +16,11 @@ from homeassistant.util import dt as dt_util
 
 from ..const import (
     DEFAULT_ANTI_ZOMBIE_WINDOW_S,
+    DEFAULT_DIM_STEP_PCT,
     DEFAULT_PRESET_OVERRIDE_TIMEOUT_S,
+    DEFAULT_SMOOTH_DIM_INTERVAL_S,
+    DEFAULT_SMOOTH_DIM_MAX_DURATION_S,
+    DEFAULT_SMOOTH_DIM_STEP_PCT,
     DEFAULT_SYNC_ON_EXTERNAL_TURN_ON,
     DRIVER_PARAMETER,
     PHASE_DAY,
@@ -75,6 +79,8 @@ class RoomController:
         self._internal_turn_on_ts: dict[str, float] = {}
         self._manual_dim_brightness: dict[str, int] = {}
         self._auto_reset_task: asyncio.Task[None] | None = None
+        self._dim_task: asyncio.Task[None] | None = None
+        self._dim_direction: dict[str, int] = {}
         self._unsub_state_tracker: Callable[[], None] | None = None
         self._listeners: list[Callable[[], None]] = []
 
@@ -164,11 +170,12 @@ class RoomController:
         )
 
     def async_stop_tracking(self) -> None:
-        """Stop state tracking and cancel any pending auto-reset task."""
+        """Stop state tracking and cancel any pending auto-reset or dimming tasks."""
         if self._unsub_state_tracker is not None:
             self._unsub_state_tracker()
             self._unsub_state_tracker = None
         self._cancel_auto_reset_timer()
+        self.async_stop_dimming()
 
     def resolve_group_members(self, light_cfg: LightConfig) -> list[str]:
         """Resolve member bulb entity IDs for a configured light.
@@ -861,6 +868,293 @@ class RoomController:
             await self.async_turn_off_room()
         else:
             await self.async_turn_on_room()
+
+    def _current_brightness_for(
+        self, light_cfg: LightConfig, *, prefer_tracked: bool = False
+    ) -> int:
+        """Return best-known 1..255 brightness for a light (tracked, HA state, or phase default)."""
+        tracked = self._manual_dim_brightness.get(light_cfg.entity_id)
+        if prefer_tracked and tracked is not None:
+            return tracked
+
+        state = self._hass.states.get(light_cfg.entity_id)
+        if state is not None:
+            raw_b = state.attributes.get(ATTR_BRIGHTNESS)
+            if isinstance(raw_b, (int, float)) and raw_b > 0:
+                return max(1, min(255, int(round(raw_b))))
+
+        if tracked is not None:
+            return tracked
+
+        phase = self._registry.get(self.current_phase_id)
+        return max(1, min(255, round(phase.default_brightness_pct * 255 / 100)))
+
+    def _resolve_dim_targets(
+        self,
+        target_light_entity_id: str | None,
+        *,
+        allow_from_off: bool,
+    ) -> list[tuple[LightConfig, BaseOutputDriver, bool]]:
+        """Resolve (light_cfg, driver, is_currently_on) targets for brightness stepping.
+
+        Preserves Rule #3: if any target light is ON, only ON lights are dimmed;
+        OFF lights are ignited only when `allow_from_off=True` and all targets are OFF.
+        """
+        phase_id = self.current_phase_id
+
+        if target_light_entity_id is not None:
+            entry = self._lights.get(target_light_entity_id)
+            if entry is None:
+                return []
+            light_cfg, driver = entry
+            if light_cfg.is_zone_group:
+                leaves, _covered = self._expand_zone_group_tree(light_cfg)
+                if leaves:
+                    on_leaves = [
+                        eid for eid in leaves if self._is_light_effectively_on(eid)
+                    ]
+                    if len(on_leaves) == len(leaves):
+                        if not self.has_custom_member_profiles(light_cfg, phase_id):
+                            return [(light_cfg, driver, True)]
+                        return [
+                            (self._lights[eid][0], self._lights[eid][1], True)
+                            for eid in leaves
+                            if eid in self._lights
+                        ]
+                    if on_leaves:
+                        return [
+                            (self._lights[eid][0], self._lights[eid][1], True)
+                            for eid in on_leaves
+                            if eid in self._lights
+                        ]
+                    if allow_from_off:
+                        if not self.has_custom_member_profiles(light_cfg, phase_id):
+                            return [(light_cfg, driver, False)]
+                        return [
+                            (self._lights[eid][0], self._lights[eid][1], False)
+                            for eid in leaves
+                            if eid in self._lights
+                        ]
+                    return []
+
+            is_on = self._is_light_effectively_on(target_light_entity_id)
+            if is_on:
+                return [(light_cfg, driver, True)]
+            if allow_from_off:
+                return [(light_cfg, driver, False)]
+            return []
+
+        # Entire room
+        any_on = any(self._is_light_effectively_on(eid) for eid in self._lights)
+        targets: list[tuple[LightConfig, BaseOutputDriver, bool]] = []
+        handled: set[str] = set()
+
+        if any_on:
+            for _size, group_eid, light_cfg, driver, leaves, covered in self._sorted_zone_groups():
+                if not leaves or group_eid in handled:
+                    continue
+                if any(leaf in handled for leaf in leaves):
+                    continue
+                if self.has_custom_member_profiles(light_cfg, phase_id):
+                    continue
+                if all(self._is_light_effectively_on(leaf) for leaf in leaves):
+                    targets.append((light_cfg, driver, True))
+                    handled.add(group_eid)
+                    handled.update(covered)
+            for eid, (light_cfg, driver) in self._lights.items():
+                if light_cfg.is_zone_group or eid in handled:
+                    continue
+                if self._is_light_effectively_on(eid):
+                    targets.append((light_cfg, driver, True))
+            return targets
+
+        if not allow_from_off:
+            return []
+
+        for _size, group_eid, light_cfg, driver, _leaves, covered in self._sorted_zone_groups():
+            if group_eid in handled or (covered and covered.issubset(handled)):
+                continue
+            if self.has_custom_member_profiles(light_cfg, phase_id):
+                continue
+            targets.append((light_cfg, driver, False))
+            handled.add(group_eid)
+            handled.update(covered)
+        for eid, (light_cfg, driver) in self._lights.items():
+            if light_cfg.is_zone_group or eid in handled:
+                continue
+            targets.append((light_cfg, driver, False))
+        return targets
+
+    async def async_step_brightness(
+        self,
+        delta_pct: int = DEFAULT_DIM_STEP_PCT,
+        *,
+        target_light_entity_id: str | None = None,
+        _use_tracked_brightness: bool = False,
+    ) -> int | None:
+        """Step brightness up or down while preserving the active color temperature / RGB.
+
+        - Already-ON targets receive ONLY `brightness` via `async_apply_manual_override()`
+          (so warm night light stays warm when brightened).
+        - If all targets are OFF and `delta_pct > 0`, ignites them into the active
+          circadian phase at the stepped brightness.
+        - Locks `Manual Override` (`PHASE_OVERRIDE`) so background ticks do not revert it.
+        """
+        delta_raw = round(delta_pct * 255 / 100)
+        if delta_raw == 0:
+            delta_raw = 1 if delta_pct >= 0 else -1
+
+        targets = self._resolve_dim_targets(
+            target_light_entity_id, allow_from_off=delta_pct > 0
+        )
+        if not targets:
+            return None
+
+        context = self.effective_context
+        last_brightness: int | None = None
+
+        for light_cfg, driver, is_on in targets:
+            if is_on:
+                cur_b = self._current_brightness_for(
+                    light_cfg, prefer_tracked=_use_tracked_brightness
+                )
+                new_b = max(1, min(255, cur_b + delta_raw))
+                self.record_manual_dim(light_cfg.entity_id, new_b)
+                await driver.async_apply_manual_override(
+                    light_cfg,
+                    {ATTR_BRIGHTNESS: new_b},
+                    priority=CommandPriority.HIGH,
+                )
+                last_brightness = new_b
+            else:
+                new_b = max(1, min(255, delta_raw))
+                self.clear_turn_off_lockout(light_cfg.entity_id)
+                self.record_internal_turn_on(light_cfg.entity_id)
+                self.record_manual_dim(light_cfg.entity_id, new_b)
+                await driver.async_apply_context(
+                    light_cfg,
+                    context,
+                    priority=CommandPriority.HIGH,
+                    overrides={ATTR_BRIGHTNESS: new_b},
+                )
+                last_brightness = new_b
+
+        self.activate_manual_override(reason="switch_dim")
+        if self._trace is not None:
+            self._trace.record(
+                "room",
+                "brightness_step",
+                room_id=self.room_id,
+                delta_pct=delta_pct,
+                target_light=target_light_entity_id,
+                brightness=last_brightness,
+                targets=len(targets),
+            )
+        return last_brightness
+
+    async def async_start_dimming(
+        self,
+        direction: int,
+        *,
+        target_light_entity_id: str | None = None,
+        step_pct: int = DEFAULT_SMOOTH_DIM_STEP_PCT,
+        interval_s: float = DEFAULT_SMOOTH_DIM_INTERVAL_S,
+        max_duration_s: float = DEFAULT_SMOOTH_DIM_MAX_DURATION_S,
+    ) -> None:
+        """Start smooth hold-to-dim loop (direction > 0 brightens, < 0 dims).
+
+        Stops automatically on `async_stop_dimming()`, on hitting brightness 255 / 1,
+        or when the safety watchdog `max_duration_s` expires (in case a Zigbee release
+        packet is dropped).
+        """
+        self.async_stop_dimming()
+        dir_key = target_light_entity_id or "__room__"
+        self._dim_direction[dir_key] = +1 if direction >= 0 else -1
+        signed_step = abs(step_pct) if direction >= 0 else -abs(step_pct)
+
+        first_b = await self.async_step_brightness(
+            signed_step,
+            target_light_entity_id=target_light_entity_id,
+            _use_tracked_brightness=False,
+        )
+        if (
+            first_b is None
+            or (signed_step > 0 and first_b >= 255)
+            or (signed_step < 0 and first_b <= 1)
+        ):
+            return
+
+        deadline = self._monotonic() + max(0.5, float(max_duration_s))
+
+        async def _dim_loop() -> None:
+            try:
+                while self._monotonic() < deadline:
+                    await asyncio.sleep(max(0.1, float(interval_s)))
+                    new_b = await self.async_step_brightness(
+                        signed_step,
+                        target_light_entity_id=target_light_entity_id,
+                        _use_tracked_brightness=True,
+                    )
+                    if (
+                        new_b is None
+                        or (signed_step > 0 and new_b >= 255)
+                        or (signed_step < 0 and new_b <= 1)
+                    ):
+                        break
+            except asyncio.CancelledError:
+                return
+            finally:
+                self._dim_task = None
+
+        self._dim_task = self._hass.async_create_task(_dim_loop())
+
+    async def async_start_dimming_toggle(
+        self,
+        *,
+        target_light_entity_id: str | None = None,
+        step_pct: int = DEFAULT_SMOOTH_DIM_STEP_PCT,
+        interval_s: float = DEFAULT_SMOOTH_DIM_INTERVAL_S,
+        max_duration_s: float = DEFAULT_SMOOTH_DIM_MAX_DURATION_S,
+    ) -> int:
+        """1-button push-dimmer: alternates brighten/dim direction on each hold.
+
+        - If at ceiling (>= 255), always dims downward (-1).
+        - If at floor (<= 1) or OFF, always brightens upward (+1).
+        - Otherwise reverses the previous direction (starting with +1 upward).
+        Returns the chosen direction (+1 or -1).
+        """
+        dir_key = target_light_entity_id or "__room__"
+        targets = self._resolve_dim_targets(
+            target_light_entity_id, allow_from_off=True
+        )
+        direction: int
+        if not targets or not any(is_on for _cfg, _drv, is_on in targets):
+            direction = +1
+        else:
+            first_on_cfg = next(cfg for cfg, _drv, is_on in targets if is_on)
+            cur_b = self._current_brightness_for(first_on_cfg, prefer_tracked=False)
+            if cur_b >= 255:
+                direction = -1
+            elif cur_b <= 1:
+                direction = +1
+            else:
+                last_dir = self._dim_direction.get(dir_key, -1)
+                direction = -last_dir
+
+        await self.async_start_dimming(
+            direction,
+            target_light_entity_id=target_light_entity_id,
+            step_pct=step_pct,
+            interval_s=interval_s,
+            max_duration_s=max_duration_s,
+        )
+        return direction
+
+    def async_stop_dimming(self) -> None:
+        """Cancel any active smooth hold-to-dim loop immediately."""
+        if self._dim_task is not None and not self._dim_task.done():
+            self._dim_task.cancel()
+        self._dim_task = None
 
     def diagnostic_snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable runtime snapshot of this room for HA Diagnostics."""
