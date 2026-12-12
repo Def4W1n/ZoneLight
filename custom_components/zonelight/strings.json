@@ -233,9 +233,9 @@
         "description": "Edit existing Proxy Lights or remove configured rooms, lights, and switches. Deleting a room or light also cleans up orphaned Home Assistant entities and devices.",
         "menu_options": {
           "edit_light": "Edit Proxy Light",
+          "manage_switches": "Manage Physical Switches (Edit / Add / Delete)",
           "delete_room": "Delete Room",
-          "delete_light": "Delete Proxy Light",
-          "delete_switch": "Delete Physical Switch Adapter"
+          "delete_light": "Delete Proxy Light"
         }
       },
       "edit_light": {
@@ -275,6 +275,43 @@
         "description": "Unbinds a physical switch adapter from ZoneLight.",
         "data": {
           "switch_id": "Switch Adapter to Delete"
+        }
+      },
+      "manage_switches": {
+        "title": "Manage Physical Switches",
+        "description": "Switches are grouped by Room and Device. Select a switch to inspect, edit, add buttons, or delete rules / the entire device.",
+        "data": {
+          "switch_group": "Physical Switch / Remote"
+        }
+      },
+      "manage_switch_group": {
+        "title": "Switch: {device_label}",
+        "description": "Configured button rules:\n\n{rules_summary}",
+        "data": {
+          "manage_action": "What would you like to do?"
+        }
+      },
+      "edit_switch_rule_select": {
+        "title": "Edit Button Rule: {device_label}",
+        "description": "Select which button rule on this switch you want to edit.",
+        "data": {
+          "switch_id": "Button Rule to Edit"
+        }
+      },
+      "edit_switch_rule_form": {
+        "title": "Edit Button Rule",
+        "description": "Update the hardware action name, ZoneLight action, or target light for this button rule.",
+        "data": {
+          "switch_action": "Button Action",
+          "switch_intent": "ZoneLight Action",
+          "target_light_entity_id": "Target Light / Group"
+        }
+      },
+      "delete_switch_rules": {
+        "title": "Delete Rules: {device_label}",
+        "description": "Select one or more button rules to remove from this switch.",
+        "data": {
+          "switch_id": "Button Rules to Delete"
         }
       },
       "calibrate_select_light": {
@@ -367,6 +404,14 @@
       "options": {
         "confirm": "Confirm & Save Scene to Bulb",
         "skip": "Skip This Phase"
+      }
+    },
+    "manage_switch_action": {
+      "options": {
+        "edit_rule": "Edit a button rule (change action or target light)",
+        "add_rule": "Add another button rule to this switch",
+        "delete_rules": "Delete selected button rule(s)",
+        "delete_device": "Delete entire switch (all rules at once)"
       }
     }
   }

@@ -233,9 +233,9 @@
         "description": "Upravte existující Proxy světla nebo odeberte místnosti, světla či vypínače. Smazání zároveň uklidí osiřelé entity a zařízení z registrů HA.",
         "menu_options": {
           "edit_light": "Upravit Proxy světlo",
+          "manage_switches": "Spravovat fyzické vypínače (upravit / přidat / smazat)",
           "delete_room": "Smazat místnost",
-          "delete_light": "Smazat Proxy světlo",
-          "delete_switch": "Smazat fyzický vypínač"
+          "delete_light": "Smazat Proxy světlo"
         }
       },
       "edit_light": {
@@ -275,6 +275,43 @@
         "description": "Odpojí adaptér fyzického vypínače ze ZoneLight.",
         "data": {
           "switch_id": "Vypínač ke smazání"
+        }
+      },
+      "manage_switches": {
+        "title": "Správa fyzických vypínačů",
+        "description": "Vypínače jsou seskupeny podle místnosti a zařízení. Vyberte ovladač pro zobrazení, úpravu, přidání tlačítka nebo smazání pravidel či celého ovladače.",
+        "data": {
+          "switch_group": "Fyzický vypínač / ovladač"
+        }
+      },
+      "manage_switch_group": {
+        "title": "Ovladač: {device_label}",
+        "description": "Nastavená pravidla tlačítek:\n\n{rules_summary}",
+        "data": {
+          "manage_action": "Co chcete udělat?"
+        }
+      },
+      "edit_switch_rule_select": {
+        "title": "Upravit pravidlo: {device_label}",
+        "description": "Vyberte, které tlačítkové pravidlo na tomto ovladači chcete upravit.",
+        "data": {
+          "switch_id": "Pravidlo k úpravě"
+        }
+      },
+      "edit_switch_rule_form": {
+        "title": "Úprava tlačítkového pravidla",
+        "description": "Změňte název akce tlačítka, akci ZoneLight nebo cílové světlo.",
+        "data": {
+          "switch_action": "Akce tlačítka",
+          "switch_intent": "Akce v ZoneLight",
+          "target_light_entity_id": "Cílové světlo / skupina"
+        }
+      },
+      "delete_switch_rules": {
+        "title": "Smazat pravidla: {device_label}",
+        "description": "Vyberte jedno nebo více pravidel, která chcete z tohoto ovladače odstranit.",
+        "data": {
+          "switch_id": "Pravidla ke smazání"
         }
       },
       "calibrate_select_light": {
@@ -367,6 +404,14 @@
       "options": {
         "confirm": "Potvrdit a uložit scénu do žárovky",
         "skip": "Přeskočit tuto fázi"
+      }
+    },
+    "manage_switch_action": {
+      "options": {
+        "edit_rule": "Upravit pravidlo tlačítka (změnit akci nebo cílové světlo)",
+        "add_rule": "Přidat další tlačítko na tento ovladač",
+        "delete_rules": "Smazat vybraná pravidla",
+        "delete_device": "Smazat celý ovladač (všechna pravidla najednou)"
       }
     }
   }

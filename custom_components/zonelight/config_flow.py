@@ -265,6 +265,8 @@ class ZoneLightOptionsFlow(OptionsFlow):
         self._pending_switch_resolved_entity: str | None = None
         self._pending_switch_actions: list[str] = []
         self._pending_switch_rules: list[dict[str, Any]] = []
+        self._managing_switch_group: str | None = None
+        self._editing_switch_id: str | None = None
 
         # Calibration Wizard session state (supports 1 or many lights in batch!)
         self._cal_targets: list[tuple[str, str, str]] = []
@@ -1238,9 +1240,9 @@ class ZoneLightOptionsFlow(OptionsFlow):
             step_id="manage_items",
             menu_options=[
                 "edit_light",
+                "manage_switches",
                 "delete_room",
                 "delete_light",
-                "delete_switch",
             ],
         )
 
@@ -1526,6 +1528,353 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     )
                 }
             ),
+        )
+
+    def _group_switches_by_device(
+        self, opts: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """Group flat SwitchConfig entries by (room_id, mqtt_topic / entity_id) for clean UI."""
+        room_names = {
+            r[CONF_ROOM_ID]: r.get(CONF_ROOM_NAME, r[CONF_ROOM_ID])
+            for r in opts[CONF_ROOMS]
+        }
+        light_names = {
+            lt[CONF_ENTITY_ID]: lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])
+            for lt in opts[CONF_LIGHTS]
+        }
+        z2m_base = str(
+            self._merged_settings().get(CONF_Z2M_BASE_TOPIC, DEFAULT_Z2M_BASE_TOPIC)
+        ).strip("/")
+
+        groups: dict[str, dict[str, Any]] = {}
+        for sw in opts[CONF_SWITCHES]:
+            room_id = str(sw.get(CONF_ROOM_ID, ""))
+            room_name = room_names.get(room_id, room_id)
+            mqtt_topic = sw.get(CONF_SWITCH_MQTT_TOPIC)
+            ent_id = sw.get(CONF_SWITCH_ENTITY_ID)
+            src_key = str(mqtt_topic or ent_id or sw.get(CONF_SWITCH_ID, ""))
+            group_key = f"{room_id}|{src_key}"
+
+            if mqtt_topic:
+                clean = str(mqtt_topic)
+                if clean.startswith(f"{z2m_base}/"):
+                    clean = clean[len(z2m_base) + 1 :]
+                if clean.endswith("/action"):
+                    clean = clean[: -len("/action")]
+                dev_name = clean
+            elif ent_id:
+                st = self.hass.states.get(str(ent_id))
+                dev_name = (
+                    str(st.attributes.get("friendly_name"))
+                    if st is not None and st.attributes.get("friendly_name")
+                    else str(ent_id)
+                )
+            else:
+                dev_name = str(sw.get(CONF_SWITCH_ID, ""))
+
+            grp = groups.setdefault(
+                group_key,
+                {
+                    "room_id": room_id,
+                    "room_name": room_name,
+                    "device_name": dev_name,
+                    "source_type": str(sw.get(CONF_SWITCH_SOURCE_TYPE, INPUT_SOURCE_MQTT)),
+                    "mqtt_topic": mqtt_topic,
+                    "entity_id": ent_id,
+                    "rules": [],
+                },
+            )
+            ev_map = sw.get(CONF_EVENT_MAP) or {}
+            map_str = ", ".join(f"{k} → {v}" for k, v in ev_map.items()) or str(
+                sw.get(CONF_SWITCH_ID, "")
+            )
+            target_eid = sw.get(CONF_TARGET_LIGHT_ENTITY_ID)
+            target_label = (
+                light_names.get(target_eid, target_eid)
+                if target_eid
+                else "Entire Room"
+            )
+            grp["rules"].append(
+                {
+                    "switch_id": str(sw[CONF_SWITCH_ID]),
+                    "summary": f"{map_str} ({target_label})",
+                    "raw": sw,
+                }
+            )
+        return groups
+
+    async def async_step_manage_switches(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 1: Pick a physical switch/remote grouped by (Room › Device)."""
+        opts = self._current_options_copy()
+        groups = self._group_switches_by_device(opts)
+        if not groups:
+            return self.async_show_form(
+                step_id="manage_switches",
+                data_schema=vol.Schema({}),
+                errors={"base": "no_switches"},
+            )
+
+        if user_input is not None:
+            self._managing_switch_group = str(user_input["switch_group"])
+            return await self.async_step_manage_switch_group()
+
+        group_options = [
+            selector.SelectOptionDict(
+                value=gkey,
+                label=f"{g['room_name']} › {g['device_name']} ({len(g['rules'])})",
+            )
+            for gkey, g in groups.items()
+        ]
+        return self.async_show_form(
+            step_id="manage_switches",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("switch_group"): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=group_options,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_manage_switch_group(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Step 2: Show rules of one physical switch and choose edit / add / delete."""
+        opts = self._current_options_copy()
+        groups = self._group_switches_by_device(opts)
+        grp = groups.get(self._managing_switch_group or "")
+        if grp is None:
+            return await self.async_step_manage_switches()
+
+        if user_input is not None:
+            action = str(user_input["manage_action"])
+            if action == "delete_device":
+                ids_to_remove = {r["switch_id"] for r in grp["rules"]}
+                opts[CONF_SWITCHES] = [
+                    sw
+                    for sw in opts[CONF_SWITCHES]
+                    if sw.get(CONF_SWITCH_ID) not in ids_to_remove
+                ]
+                self._managing_switch_group = None
+                return self.async_create_entry(title="", data=opts)
+            if action == "delete_rules":
+                return await self.async_step_delete_switch_rules()
+            if action == "edit_rule":
+                if len(grp["rules"]) == 1:
+                    self._editing_switch_id = grp["rules"][0]["switch_id"]
+                    return await self.async_step_edit_switch_rule_form()
+                return await self.async_step_edit_switch_rule_select()
+            if action == "add_rule":
+                self._pending_switch_room_id = grp["room_id"]
+                self._pending_switch_source_type = INPUT_SOURCE_DEVICE
+                self._pending_switch_device_label = grp["device_name"]
+                self._pending_switch_resolved_source = grp["source_type"]
+                self._pending_switch_resolved_topic = grp["mqtt_topic"]
+                self._pending_switch_resolved_entity = grp["entity_id"]
+                self._pending_switch_actions = []
+                self._pending_switch_rules = []
+                return await self.async_step_add_switch_action_rule()
+
+        rules_summary = "\n".join(f"• {r['summary']}" for r in grp["rules"])
+        return self.async_show_form(
+            step_id="manage_switch_group",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("manage_action", default="edit_rule"): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                "edit_rule",
+                                "add_rule",
+                                "delete_rules",
+                                "delete_device",
+                            ],
+                            translation_key="manage_switch_action",
+                            mode=selector.SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={
+                "device_label": f"{grp['room_name']} › {grp['device_name']}",
+                "rules_summary": rules_summary,
+            },
+        )
+
+    async def async_step_edit_switch_rule_select(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick which button rule on this switch to edit."""
+        opts = self._current_options_copy()
+        grp = self._group_switches_by_device(opts).get(self._managing_switch_group or "")
+        if grp is None:
+            return await self.async_step_manage_switches()
+
+        if user_input is not None:
+            self._editing_switch_id = str(user_input[CONF_SWITCH_ID])
+            return await self.async_step_edit_switch_rule_form()
+
+        rule_options = [
+            selector.SelectOptionDict(value=r["switch_id"], label=r["summary"])
+            for r in grp["rules"]
+        ]
+        return self.async_show_form(
+            step_id="edit_switch_rule_select",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SWITCH_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=rule_options,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={
+                "device_label": f"{grp['room_name']} › {grp['device_name']}",
+            },
+        )
+
+    async def async_step_edit_switch_rule_form(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit button action, ZoneLight intent, and target light of a single switch rule."""
+        opts = self._current_options_copy()
+        sw = next(
+            (
+                item
+                for item in opts[CONF_SWITCHES]
+                if item.get(CONF_SWITCH_ID) == self._editing_switch_id
+            ),
+            None,
+        )
+        if sw is None:
+            return await self.async_step_manage_switches()
+
+        room_id = str(sw.get(CONF_ROOM_ID, ""))
+        ev_map = sw.get(CONF_EVENT_MAP) or {}
+        cur_action, cur_intent = (
+            next(iter(ev_map.items())) if ev_map else ("single", INTENT_TOGGLE)
+        )
+
+        if user_input is not None:
+            new_action = str(user_input[CONF_SWITCH_ACTION]).strip().lower() or cur_action
+            new_intent = str(user_input[CONF_SWITCH_INTENT])
+            new_target = (
+                str(user_input.get(CONF_TARGET_LIGHT_ENTITY_ID, "")).strip() or None
+            )
+            sw[CONF_EVENT_MAP] = {new_action: new_intent}
+            sw[CONF_TARGET_LIGHT_ENTITY_ID] = new_target
+            self._editing_switch_id = None
+            self._managing_switch_group = None
+            return self.async_create_entry(title="", data=opts)
+
+        room_lights = [
+            lt for lt in opts[CONF_LIGHTS] if lt.get(CONF_ROOM_ID) == room_id
+        ]
+        target_options = [
+            selector.SelectOptionDict(value="", label="Entire Room (default)")
+        ] + [
+            selector.SelectOptionDict(
+                value=lt[CONF_ENTITY_ID],
+                label=f"{lt.get(CONF_LIGHT_NAME, lt[CONF_ENTITY_ID])} ({lt[CONF_ENTITY_ID]})",
+            )
+            for lt in room_lights
+        ]
+        cur_target = str(sw.get(CONF_TARGET_LIGHT_ENTITY_ID) or "")
+        valid_targets = {opt["value"] for opt in target_options}
+        if cur_target not in valid_targets:
+            cur_target = ""
+
+        return self.async_show_form(
+            step_id="edit_switch_rule_form",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SWITCH_ACTION, default=cur_action): str,
+                    vol.Required(
+                        CONF_SWITCH_INTENT, default=cur_intent
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                INTENT_TOGGLE,
+                                INTENT_TURN_ON,
+                                INTENT_TURN_OFF,
+                                INTENT_NEXT_PHASE,
+                                INTENT_PREV_PHASE,
+                                INTENT_FORCE_DAY,
+                                INTENT_RESET_OVERRIDE,
+                                INTENT_BRIGHTEN,
+                                INTENT_DIM,
+                                INTENT_DIM_UP_START,
+                                INTENT_DIM_DOWN_START,
+                                INTENT_DIM_TOGGLE_START,
+                                INTENT_DIM_STOP,
+                                INTENT_SET_BRIGHTNESS,
+                            ],
+                            translation_key="switch_intent",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_TARGET_LIGHT_ENTITY_ID, default=cur_target
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=target_options,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_delete_switch_rules(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Multi-select deletion of one or more rules on the selected physical switch."""
+        opts = self._current_options_copy()
+        grp = self._group_switches_by_device(opts).get(self._managing_switch_group or "")
+        if grp is None:
+            return await self.async_step_manage_switches()
+
+        if user_input is not None:
+            raw_ids = user_input.get(CONF_SWITCH_ID) or []
+            ids_to_remove = (
+                {str(x) for x in raw_ids}
+                if isinstance(raw_ids, list)
+                else {str(raw_ids)}
+            )
+            opts[CONF_SWITCHES] = [
+                sw
+                for sw in opts[CONF_SWITCHES]
+                if sw.get(CONF_SWITCH_ID) not in ids_to_remove
+            ]
+            self._managing_switch_group = None
+            return self.async_create_entry(title="", data=opts)
+
+        rule_options = [
+            selector.SelectOptionDict(value=r["switch_id"], label=r["summary"])
+            for r in grp["rules"]
+        ]
+        return self.async_show_form(
+            step_id="delete_switch_rules",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SWITCH_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=rule_options,
+                            multiple=True,
+                            mode=selector.SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={
+                "device_label": f"{grp['room_name']} › {grp['device_name']}",
+            },
         )
 
     # ------------------------------------------------------------------

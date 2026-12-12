@@ -676,3 +676,150 @@ async def test_device_switch_flow_auto_discovers_z2m_topic_and_maps_multiple_but
     assert saved[1][CONF_STRICT_EVENT_MAP] is True
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_grouped_manage_switches_edit_delete_rules_and_delete_device(
+    hass: HomeAssistant,
+) -> None:
+    """Grouped Manage Switches: edit a rule, delete selected rules, and delete entire device."""
+    from custom_components.zonelight.const import (
+        CONF_EVENT_MAP,
+        CONF_STRICT_EVENT_MAP,
+        CONF_SWITCH_ACTION,
+        CONF_SWITCH_ID,
+        CONF_SWITCH_INTENT,
+        INTENT_FORCE_DAY,
+        INTENT_NEXT_PHASE,
+        INTENT_TURN_OFF,
+        INTENT_TURN_ON,
+    )
+
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20.0, "rising": True})
+    hass.states.async_set("light.kitchen_main", "off", {"supported_color_modes": ["color_temp"]})
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL, CONF_QUEUE_DELAY_MS: 0},
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "kitchen", CONF_ROOM_NAME: "Kitchen"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ENTITY_ID: "light.kitchen_main",
+                    CONF_ROOM_ID: "kitchen",
+                    CONF_LIGHT_NAME: "Kitchen Main",
+                    CONF_DRIVER_TYPE: DRIVER_PARAMETER,
+                }
+            ],
+            CONF_SWITCHES: [
+                {
+                    CONF_SWITCH_ID: "k_dial_on",
+                    CONF_ROOM_ID: "kitchen",
+                    CONF_SWITCH_SOURCE_TYPE: INPUT_SOURCE_MQTT,
+                    CONF_SWITCH_MQTT_TOPIC: "zigbee2mqtt/Switch_Kitchen_Dial/action",
+                    CONF_TARGET_LIGHT_ENTITY_ID: "light.kitchen_main",
+                    CONF_EVENT_MAP: {"on": INTENT_TURN_ON},
+                    CONF_STRICT_EVENT_MAP: True,
+                },
+                {
+                    CONF_SWITCH_ID: "k_dial_off",
+                    CONF_ROOM_ID: "kitchen",
+                    CONF_SWITCH_SOURCE_TYPE: INPUT_SOURCE_MQTT,
+                    CONF_SWITCH_MQTT_TOPIC: "zigbee2mqtt/Switch_Kitchen_Dial/action",
+                    CONF_TARGET_LIGHT_ENTITY_ID: "light.kitchen_main",
+                    CONF_EVENT_MAP: {"off": INTENT_TURN_OFF},
+                    CONF_STRICT_EVENT_MAP: True,
+                },
+                {
+                    CONF_SWITCH_ID: "k_dial_double",
+                    CONF_ROOM_ID: "kitchen",
+                    CONF_SWITCH_SOURCE_TYPE: INPUT_SOURCE_MQTT,
+                    CONF_SWITCH_MQTT_TOPIC: "zigbee2mqtt/Switch_Kitchen_Dial/action",
+                    CONF_TARGET_LIGHT_ENTITY_ID: "light.kitchen_main",
+                    CONF_EVENT_MAP: {"on_double": INTENT_NEXT_PHASE},
+                    CONF_STRICT_EVENT_MAP: True,
+                },
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    group_key = "kitchen|zigbee2mqtt/Switch_Kitchen_Dial/action"
+
+    # 1. Edit rule k_dial_double: change on_double from next_phase -> force_day
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_items"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_switches"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"switch_group": group_key}
+    )
+    assert res["step_id"] == "manage_switch_group"
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"manage_action": "edit_rule"}
+    )
+    assert res["step_id"] == "edit_switch_rule_select"
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {CONF_SWITCH_ID: "k_dial_double"}
+    )
+    assert res["step_id"] == "edit_switch_rule_form"
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {
+            CONF_SWITCH_ACTION: "on_double",
+            CONF_SWITCH_INTENT: INTENT_FORCE_DAY,
+            CONF_TARGET_LIGHT_ENTITY_ID: "",
+        },
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    edited = next(s for s in entry.options[CONF_SWITCHES] if s[CONF_SWITCH_ID] == "k_dial_double")
+    assert edited[CONF_EVENT_MAP] == {"on_double": INTENT_FORCE_DAY}
+    assert edited[CONF_TARGET_LIGHT_ENTITY_ID] is None
+
+    # 2. Delete a single selected rule (k_dial_double) via multi-select
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_items"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_switches"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"switch_group": group_key}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"manage_action": "delete_rules"}
+    )
+    assert res["step_id"] == "delete_switch_rules"
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {CONF_SWITCH_ID: ["k_dial_double"]}
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert len(entry.options[CONF_SWITCHES]) == 2
+
+    # 3. Delete entire switch device at once (removes both remaining rules in 1 click)
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_items"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "manage_switches"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"switch_group": group_key}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"manage_action": "delete_device"}
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_SWITCHES] == []
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
