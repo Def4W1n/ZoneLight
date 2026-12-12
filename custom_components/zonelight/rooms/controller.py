@@ -533,6 +533,7 @@ class RoomController:
         """
         if phase_id not in self._registry:
             raise ValueError(f"Unknown phase_id '{phase_id}' not in PhaseRegistry")
+        self._manual_dim_brightness.clear()
         self._mode = RoomMode.PHASE_OVERRIDE
         self._override_phase_id = phase_id
         updated = await self.async_sync_active_lights(priority=CommandPriority.HIGH)
@@ -1165,40 +1166,41 @@ class RoomController:
         """Set absolute brightness (1..255) from a rotary dial while preserving active color.
 
         - Stops any running hold-to-dim loop.
-        - Already-ON targets receive ONLY `{ATTR_BRIGHTNESS: clamped}` via
-          `async_apply_manual_override()` (preserving warm night Kelvin / RGB).
-        - OFF targets ignite in the active circadian phase at `clamped` brightness.
-        - Clamps level to `[1, 255]` so turning a dial down never accidentally turns off.
-        - Locks `Manual Override` (`PHASE_OVERRIDE`).
+        - Only acts on currently ON lights outside Anti-Zombie lockout (Rule #3: turning a
+          dial on an OFF light or accidentally bumping it while pressing OFF is a no-op).
+        - Deduplicates repeated boundary values (e.g. repeated 255 / 1 at dial stops).
+        - Sends ONLY `{ATTR_BRIGHTNESS: clamped}` via `async_apply_manual_override()`
+          (preserving warm night Kelvin / RGB) and locks `Manual Override`.
         """
         self.async_stop_dimming()
         clamped = max(1, min(255, int(round(brightness))))
 
         targets = self._resolve_dim_targets(
-            target_light_entity_id, allow_from_off=True
+            target_light_entity_id, allow_from_off=False
         )
         if not targets:
             return None
 
-        context = self.effective_context
-        for light_cfg, driver, is_on in targets:
-            if is_on:
-                self.record_manual_dim(light_cfg.entity_id, clamped)
-                await driver.async_apply_manual_override(
-                    light_cfg,
-                    {ATTR_BRIGHTNESS: clamped},
-                    priority=CommandPriority.HIGH,
+        dispatched = 0
+        for light_cfg, driver, _is_on in targets:
+            if (
+                self._manual_dim_brightness.get(light_cfg.entity_id) == clamped
+                or (
+                    light_cfg.entity_id not in self._manual_dim_brightness
+                    and self._current_brightness_for(light_cfg, prefer_tracked=False) == clamped
                 )
-            else:
-                self.clear_turn_off_lockout(light_cfg.entity_id)
-                self.record_internal_turn_on(light_cfg.entity_id)
-                self.record_manual_dim(light_cfg.entity_id, clamped)
-                await driver.async_apply_context(
-                    light_cfg,
-                    context,
-                    priority=CommandPriority.HIGH,
-                    overrides={ATTR_BRIGHTNESS: clamped},
-                )
+            ):
+                continue
+            self.record_manual_dim(light_cfg.entity_id, clamped)
+            await driver.async_apply_manual_override(
+                light_cfg,
+                {ATTR_BRIGHTNESS: clamped},
+                priority=CommandPriority.HIGH,
+            )
+            dispatched += 1
+
+        if dispatched == 0:
+            return clamped
 
         self.activate_manual_override(reason="rotary_dim")
         if self._trace is not None:
@@ -1208,7 +1210,7 @@ class RoomController:
                 room_id=self.room_id,
                 target_light=target_light_entity_id,
                 brightness=clamped,
-                targets=len(targets),
+                targets=dispatched,
             )
         return clamped
 

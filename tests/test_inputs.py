@@ -694,6 +694,37 @@ async def test_rotary_dial_e2490_mqtt_json_action_level_preserves_color(
             "entity_id": "light.kitchen_main",
             "brightness": 1,
         }
+        calls_at_floor = len(capture_service_calls["light.turn_on"])
+
+        # 4. Repeated boundary level=1 at dial stop is deduplicated (0 extra Zigbee commands)
+        cb(
+            SimpleNamespace(
+                payload='{"action":"brightness_move_to_level","action_level":1}'
+            )
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_on"]) == calls_at_floor
+
+        # 5. Manual phase change (next_phase) clears manual_dim_brightness -> applies full phase brightness
+        await room.async_next_phase()
+        await queue.wait_until_idle()
+        assert capture_service_calls["light.turn_on"][-1]["brightness"] != 1
+
+        # 6. Turning dial when OFF (or right after turn_off) is a strict no-op (3A)
+        calls_before_off = len(capture_service_calls["light.turn_on"])
+        await room.async_turn_off_light("light.kitchen_main")
+        hass.states.async_set(
+            "light.kitchen_main", "off", {"supported_color_modes": ["color_temp"]}
+        )
+        cb(
+            SimpleNamespace(
+                payload='{"action":"brightness_move_to_level","action_level":255}'
+            )
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_on"]) == calls_before_off
     finally:
         room.async_stop_tracking()
         manager.async_unload()
