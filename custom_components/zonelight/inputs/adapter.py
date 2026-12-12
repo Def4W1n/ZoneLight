@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+import json
 import logging
 from typing import Any
 
@@ -10,7 +11,12 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
-from ..const import DEFAULT_DIM_STEP_PCT, INPUT_SOURCE_EVENT, INPUT_SOURCE_MQTT
+from ..const import (
+    DEFAULT_DIM_STEP_PCT,
+    INPUT_SOURCE_EVENT,
+    INPUT_SOURCE_MQTT,
+    INTENT_SET_BRIGHTNESS,
+)
 from ..models import InputIntent, SwitchConfig
 from ..rooms.controller import RoomController
 from ..trace import EventTraceBuffer
@@ -33,9 +39,21 @@ DEFAULT_EVENT_TO_INTENT: dict[str, InputIntent] = {
     "hold_right": InputIntent.DIM_START,
     "brightness_move_up": InputIntent.DIM_UP_START,
     "brightness_move_down": InputIntent.DIM_DOWN_START,
+    "brightness_move_to_level": InputIntent.SET_BRIGHTNESS,
     "release": InputIntent.DIM_STOP,
     "brightness_stop": InputIntent.DIM_STOP,
 }
+
+
+def _extract_level(data: Any) -> int | None:
+    """Extract numeric brightness level (0..255) from a Z2M JSON payload or event attrs."""
+    if not isinstance(data, Mapping):
+        return None
+    for key in ("action_level", "level", "brightness"):
+        val = data.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return int(round(val))
+    return None
 
 
 def translate_raw_event(
@@ -115,8 +133,10 @@ class InputAdapterManager:
             if old_state.state == new_state.state:
                 # Ignore attribute-only refreshes that do not represent a new press
                 return
+            level: int | None = None
             if cfg.source_type == INPUT_SOURCE_EVENT or cfg.entity_id.startswith("event."):
                 raw_action = new_state.attributes.get("event_type")
+                level = _extract_level(new_state.attributes)
             else:
                 raw_action = new_state.state
                 if raw_action in {"unknown", "unavailable", "off", ""}:
@@ -128,7 +148,9 @@ class InputAdapterManager:
                 strict=cfg.strict_event_map,
             )
             if intent is not None:
-                self._hass.async_create_task(self.async_dispatch_intent(cfg, intent))
+                self._hass.async_create_task(
+                    self.async_dispatch_intent(cfg, intent, level=level)
+                )
 
         unsub = async_track_state_change_event(self._hass, [cfg.entity_id], _handle_state)
         self._unsubs.append(unsub)
@@ -141,19 +163,50 @@ class InputAdapterManager:
             _LOGGER.warning("MQTT component not available; cannot bind topic %s", cfg.mqtt_topic)
             return
 
+        # Rotary dial intents (e.g. IKEA E2490 BILRESA `brightness_move_to_level`)
+        # carry `action_level` in the parent device JSON topic (`zigbee2mqtt/<name>`),
+        # whereas `<name>/action` only publishes the bare action string.
+        needs_json = INTENT_SET_BRIGHTNESS in cfg.event_map.values()
+        subscribe_topic = (
+            cfg.mqtt_topic[: -len("/action")]
+            if needs_json and cfg.mqtt_topic.endswith("/action")
+            else cfg.mqtt_topic
+        )
+
         @callback
         def _handle_mqtt_message(msg: Any) -> None:
             payload = msg.payload
             if isinstance(payload, bytes):
                 payload = payload.decode("utf-8", errors="ignore")
+            text = str(payload).strip()
+            raw_action: str | None = text
+            level: int | None = None
+            if needs_json or text.startswith("{"):
+                try:
+                    parsed = json.loads(text)
+                except ValueError:
+                    if needs_json:
+                        return
+                else:
+                    if isinstance(parsed, dict):
+                        act = parsed.get("action")
+                        if not isinstance(act, str) or not act:
+                            return
+                        raw_action = act
+                        level = _extract_level(parsed)
+
             intent = translate_raw_event(
-                str(payload), cfg.event_map, strict=cfg.strict_event_map
+                raw_action, cfg.event_map, strict=cfg.strict_event_map
             )
             if intent is not None:
-                self._hass.async_create_task(self.async_dispatch_intent(cfg, intent))
+                self._hass.async_create_task(
+                    self.async_dispatch_intent(cfg, intent, level=level)
+                )
 
         try:
-            unsub = await mqtt.async_subscribe(self._hass, cfg.mqtt_topic, _handle_mqtt_message)
+            unsub = await mqtt.async_subscribe(
+                self._hass, subscribe_topic, _handle_mqtt_message
+            )
             self._unsubs.append(unsub)
         except (HomeAssistantError, RuntimeError, ValueError):
             _LOGGER.warning(
@@ -164,7 +217,11 @@ class InputAdapterManager:
             )
 
     async def async_dispatch_intent(
-        self, cfg: SwitchConfig, intent: InputIntent
+        self,
+        cfg: SwitchConfig,
+        intent: InputIntent,
+        *,
+        level: int | None = None,
     ) -> None:
         """Route an abstract InputIntent to the bound RoomController or Proxy Light."""
         room = self._rooms.get(cfg.room_id)
@@ -182,6 +239,7 @@ class InputAdapterManager:
                 room_id=cfg.room_id,
                 intent=str(intent),
                 target_light=cfg.target_light_entity_id,
+                level=level,
             )
 
         if intent == InputIntent.TOGGLE:
@@ -233,6 +291,11 @@ class InputAdapterManager:
             )
         elif intent == InputIntent.DIM_STOP:
             room.async_stop_dimming()
+        elif intent == InputIntent.SET_BRIGHTNESS and level is not None:
+            await room.async_set_brightness(
+                level,
+                target_light_entity_id=cfg.target_light_entity_id,
+            )
 
     def async_unload(self) -> None:
         """Unsubscribe all physical switch listeners."""

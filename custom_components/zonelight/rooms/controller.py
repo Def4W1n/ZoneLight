@@ -1156,6 +1156,62 @@ class RoomController:
             self._dim_task.cancel()
         self._dim_task = None
 
+    async def async_set_brightness(
+        self,
+        brightness: int,
+        *,
+        target_light_entity_id: str | None = None,
+    ) -> int | None:
+        """Set absolute brightness (1..255) from a rotary dial while preserving active color.
+
+        - Stops any running hold-to-dim loop.
+        - Already-ON targets receive ONLY `{ATTR_BRIGHTNESS: clamped}` via
+          `async_apply_manual_override()` (preserving warm night Kelvin / RGB).
+        - OFF targets ignite in the active circadian phase at `clamped` brightness.
+        - Clamps level to `[1, 255]` so turning a dial down never accidentally turns off.
+        - Locks `Manual Override` (`PHASE_OVERRIDE`).
+        """
+        self.async_stop_dimming()
+        clamped = max(1, min(255, int(round(brightness))))
+
+        targets = self._resolve_dim_targets(
+            target_light_entity_id, allow_from_off=True
+        )
+        if not targets:
+            return None
+
+        context = self.effective_context
+        for light_cfg, driver, is_on in targets:
+            if is_on:
+                self.record_manual_dim(light_cfg.entity_id, clamped)
+                await driver.async_apply_manual_override(
+                    light_cfg,
+                    {ATTR_BRIGHTNESS: clamped},
+                    priority=CommandPriority.HIGH,
+                )
+            else:
+                self.clear_turn_off_lockout(light_cfg.entity_id)
+                self.record_internal_turn_on(light_cfg.entity_id)
+                self.record_manual_dim(light_cfg.entity_id, clamped)
+                await driver.async_apply_context(
+                    light_cfg,
+                    context,
+                    priority=CommandPriority.HIGH,
+                    overrides={ATTR_BRIGHTNESS: clamped},
+                )
+
+        self.activate_manual_override(reason="rotary_dim")
+        if self._trace is not None:
+            self._trace.record(
+                "room",
+                "brightness_set",
+                room_id=self.room_id,
+                target_light=target_light_entity_id,
+                brightness=clamped,
+                targets=len(targets),
+            )
+        return clamped
+
     def diagnostic_snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable runtime snapshot of this room for HA Diagnostics."""
         now = self._monotonic()

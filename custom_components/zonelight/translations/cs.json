@@ -359,7 +359,8 @@
         "dim_up_start": "Plynulé zesílení jasu — Start (podržení)",
         "dim_down_start": "Plynulé ztlumení jasu — Start (podržení)",
         "dim_toggle_start": "Plynulé stmívání — Střídat směr nahoru/dolů (1 tlačítko)",
-        "dim_stop": "Plynulé stmívání — Stop (puštění)"
+        "dim_stop": "Plynulé stmívání — Stop (puštění)",
+        "set_brightness": "Nastavit jas z otočného kolečka / action_level (zachovat barvu)"
       }
     },
     "calibration_action": {

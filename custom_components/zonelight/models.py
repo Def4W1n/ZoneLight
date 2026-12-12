@@ -74,6 +74,7 @@ class InputIntent(StrEnum):
     DIM_UP_START = "dim_up_start"
     DIM_DOWN_START = "dim_down_start"
     DIM_TOGGLE_START = "dim_toggle_start"
+    SET_BRIGHTNESS = "set_brightness"
     FORCE_DAY = "force_day"
     RESET_OVERRIDE = "reset_override"
     # Legacy alias kept for backward compatibility (maps to 1-button toggle-direction hold)

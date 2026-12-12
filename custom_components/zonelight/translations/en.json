@@ -359,7 +359,8 @@
         "dim_up_start": "Smooth Brighten — Start (hold)",
         "dim_down_start": "Smooth Dim — Start (hold)",
         "dim_toggle_start": "Smooth Dimming — Alternate Up/Down (1-button hold)",
-        "dim_stop": "Smooth Dimming — Stop (release)"
+        "dim_stop": "Smooth Dimming — Stop (release)",
+        "set_brightness": "Set Brightness from Rotary Dial / action_level (keep color)"
       }
     },
     "calibration_action": {

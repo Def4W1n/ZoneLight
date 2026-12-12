@@ -595,3 +595,106 @@ async def test_single_button_toggle_dimming_alternates_direction_and_stops_at_bo
         room.async_stop_tracking()
         manager.async_unload()
         await queue.stop()
+
+
+async def test_rotary_dial_e2490_mqtt_json_action_level_preserves_color(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, object]]],
+    monkeypatch: object,
+) -> None:
+    """IKEA E2490 BILRESA: subscribes to parent JSON topic, applies action_level keeping color."""
+    from types import SimpleNamespace
+
+    from homeassistant.components import mqtt
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.zonelight.const import INPUT_SOURCE_MQTT, INTENT_SET_BRIGHTNESS
+    from custom_components.zonelight.drivers import ParameterDriver
+    from custom_components.zonelight.models import LightConfig, LightStateContext
+    from custom_components.zonelight.queue import ZigbeeCommandQueue
+
+    subscriptions: dict[str, object] = {}
+
+    async def _fake_subscribe(_hass: HomeAssistant, topic: str, cb: object) -> object:
+        subscriptions[topic] = cb
+        return lambda: subscriptions.pop(topic, None)
+
+    monkeypatch.setattr(mqtt, "async_subscribe", _fake_subscribe)
+
+    registry = PhaseRegistry()
+    queue = ZigbeeCommandQueue(delay_ms=0)
+    queue.start()
+    driver = ParameterDriver(hass, registry, queue)
+
+    room = RoomController(hass, RoomConfig(room_id="kitchen", name="Kitchen"), registry)
+    await room.async_handle_global_context(
+        LightStateContext(
+            phase_id="night",
+            next_phase_id="morning",
+            progress=0.0,
+            timestamp=dt_util.now(),
+        )
+    )
+    room.bind_light(
+        LightConfig("light.kitchen_main", "kitchen", "Kitchen Main", "parameter"),
+        driver,
+    )
+    hass.states.async_set(
+        "light.kitchen_main",
+        "on",
+        {"supported_color_modes": ["color_temp"], "brightness": 40, "color_temp_kelvin": 2200},
+    )
+
+    manager = InputAdapterManager(hass, {"kitchen": room})
+    sw_cfg = SwitchConfig(
+        switch_id="e2490_dial",
+        room_id="kitchen",
+        source_type=INPUT_SOURCE_MQTT,
+        mqtt_topic="zigbee2mqtt/0x6cd8fb00000acdb0/action",
+        target_light_entity_id="light.kitchen_main",
+        event_map={"brightness_move_to_level": INTENT_SET_BRIGHTNESS},
+        strict_event_map=True,
+    )
+    await manager.async_bind_switch(sw_cfg)
+
+    try:
+        # Must subscribe to parent JSON topic (stripped '/action')
+        assert "zigbee2mqtt/0x6cd8fb00000acdb0" in subscriptions
+        cb = subscriptions["zigbee2mqtt/0x6cd8fb00000acdb0"]
+
+        # 1. Periodic battery/linkquality payload without 'action' is ignored
+        cb(SimpleNamespace(payload='{"battery":100,"linkquality":148,"voltage":3100}'))
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert len(capture_service_calls["light.turn_on"]) == 0
+
+        # 2. Scroll wheel payload sets brightness=199 ONLY (preserves warm night color!)
+        cb(
+            SimpleNamespace(
+                payload='{"action":"brightness_move_to_level","action_group":21658,"action_level":199,"action_transition_time":1}'
+            )
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert capture_service_calls["light.turn_on"][-1] == {
+            "entity_id": "light.kitchen_main",
+            "brightness": 199,
+        }
+        assert room.is_override_active is True
+
+        # 3. Scroll wheel action_level=0 clamps to 1 (never turns off bulb)
+        cb(
+            SimpleNamespace(
+                payload='{"action":"brightness_move_to_level","action_level":0}'
+            )
+        )
+        await hass.async_block_till_done()
+        await queue.wait_until_idle()
+        assert capture_service_calls["light.turn_on"][-1] == {
+            "entity_id": "light.kitchen_main",
+            "brightness": 1,
+        }
+    finally:
+        room.async_stop_tracking()
+        manager.async_unload()
+        await queue.stop()

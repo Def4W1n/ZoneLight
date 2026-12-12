@@ -106,6 +106,7 @@ INTENT_DIM_UP_START: Final[str] = "dim_up_start"
 INTENT_DIM_DOWN_START: Final[str] = "dim_down_start"
 INTENT_DIM_TOGGLE_START: Final[str] = "dim_toggle_start"
 INTENT_DIM_STOP: Final[str] = "dim_stop"
+INTENT_SET_BRIGHTNESS: Final[str] = "set_brightness"
 INTENT_FORCE_DAY: Final[str] = "force_day"
 INTENT_RESET_OVERRIDE: Final[str] = "reset_override"
 
