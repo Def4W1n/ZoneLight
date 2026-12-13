@@ -316,12 +316,14 @@
       },
       "calibrate_select_light": {
         "title": "Light Calibration Wizard — Select Light(s)",
-        "description": "Choose one or more lights (e.g., an entire room — SceneDriver and/or ParameterDriver) to calibrate together across all registered phases.",
+        "description": "Choose one or more lights and which phase(s) to calibrate. For already-calibrated lights, the wizard loads your saved scene/profile as the starting preview.",
         "data": {
-          "entity_id": "Light(s) to Calibrate"
+          "entity_id": "Light(s) to Calibrate",
+          "phase_ids": "Phase(s) to Calibrate"
         },
         "data_description": {
-          "entity_id": "Select one or multiple lights. SceneDriver lights store Z2M hardware scenes; ParameterDriver lights save exact per-phase brightness and color profiles in ZoneLight."
+          "entity_id": "Select one or multiple lights. SceneDriver lights store Z2M hardware scenes; ParameterDriver lights save exact per-phase brightness and color profiles in ZoneLight.",
+          "phase_ids": "Leave all phases selected for a new light, or pick only specific phase(s) (e.g. Evening) to tweak without touching the rest."
         }
       },
       "calibrate_phase": {

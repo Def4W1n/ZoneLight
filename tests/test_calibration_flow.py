@@ -452,3 +452,84 @@ async def test_calibration_wizard_batch_calibrates_multiple_scene_and_param_ligh
     }
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_calibration_wizard_single_phase_recalls_saved_scene_as_preview(
+    hass: HomeAssistant,
+    capture_service_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Editing a single phase recalls the saved Z2M scene as preview and completes in 1 step."""
+    from custom_components.zonelight.const import CONF_Z2M_FRIENDLY_NAME
+
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20.0, "rising": True})
+    hass.states.async_set(
+        "light.bedroom_all", "off", {"supported_color_modes": ["color_temp", "xy"]}
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ZoneLight",
+        data={
+            CONF_TIME_PROVIDER: TIME_PROVIDER_ASTRONOMICAL,
+            CONF_QUEUE_DELAY_MS: 0,
+            CONF_Z2M_BASE_TOPIC: "zigbee2mqtt",
+            CONF_DRY_RUN: False,
+        },
+        options={
+            CONF_ROOMS: [{CONF_ROOM_ID: "bedroom", CONF_ROOM_NAME: "BedRoom"}],
+            CONF_LIGHTS: [
+                {
+                    CONF_ROOM_ID: "bedroom",
+                    CONF_ENTITY_ID: "light.bedroom_all",
+                    CONF_LIGHT_NAME: "Bedroom All",
+                    CONF_DRIVER_TYPE: DRIVER_SCENE,
+                    CONF_Z2M_FRIENDLY_NAME: "Lightbulb_Bedroom_All",
+                    CONF_CALIBRATED_SCENES: {
+                        "morning": 1,
+                        "day": 2,
+                        "dusk": 3,
+                        "evening": 4,
+                        "night": 5,
+                    },
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "calibrate_select_light"}
+    )
+    # Pick ONLY 'evening' phase to tweak
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {CONF_ENTITY_ID: ["light.bedroom_all"], "phase_ids": ["evening"]},
+    )
+    assert res["step_id"] == "calibrate_phase"
+
+    # Preview MUST have recalled saved Z2M scene ID 4 (NOT sent default ParameterDriver light.turn_on!)
+    assert len(capture_service_calls["light.turn_on"]) == 0
+    assert len(capture_service_calls["mqtt.publish"]) == 1
+    assert capture_service_calls["mqtt.publish"][0]["topic"] == "zigbee2mqtt/Lightbulb_Bedroom_All/set"
+    assert json.loads(capture_service_calls["mqtt.publish"][0]["payload"]) == {
+        "scene_recall": 4
+    }
+
+    # Confirming the single selected phase finishes the wizard immediately and preserves all 5 scenes
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"action": CALIBRATION_ACTION_CONFIRM}
+    )
+    assert res["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    assert len(capture_service_calls["mqtt.publish"]) == 2
+    assert json.loads(capture_service_calls["mqtt.publish"][1]["payload"]) == {
+        "scene_store": {"ID": 4, "name": "evening"}
+    }
+    saved = res["data"][CONF_LIGHTS][0][CONF_CALIBRATED_SCENES]
+    assert saved == {"morning": 1, "day": 2, "dusk": 3, "evening": 4, "night": 5}
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

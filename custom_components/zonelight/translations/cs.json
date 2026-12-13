@@ -316,12 +316,14 @@
       },
       "calibrate_select_light": {
         "title": "Průvodce kalibrací světel — Výběr světla / světel",
-        "description": "Vyberte jedno nebo více světel najednou (např. celou místnost — SceneDriver i ParameterDriver) pro společnou kalibraci všech fází.",
+        "description": "Vyberte jedno nebo více světel a fáze ke kalibraci. U již zkalibrovaných světel průvodce jako náhled rovnou vyvolá vaši uloženou scénu nebo profil.",
         "data": {
-          "entity_id": "Světla ke kalibraci"
+          "entity_id": "Světla ke kalibraci",
+          "phase_ids": "Fáze ke kalibraci"
         },
         "data_description": {
-          "entity_id": "Můžete vybrat jedno i více světel najednou. Pro SceneDriver se uloží hardwarové Z2M scény; pro ParameterDriver se uloží přesný jas a barva/Kelviny pro každou fázi přímo v ZoneLight."
+          "entity_id": "Můžete vybrat jedno i více světel najednou. Pro SceneDriver se uloží hardwarové Z2M scény; pro ParameterDriver se uloží přesný jas a barva/Kelviny pro každou fázi přímo v ZoneLight.",
+          "phase_ids": "Pro nové světlo nechte vybrané všechny fáze, nebo vyberte jen konkrétní fázi (např. Evening) pro rychlé doladění bez zásahu do ostatních."
         }
       },
       "calibrate_phase": {

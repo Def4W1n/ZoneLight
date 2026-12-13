@@ -114,6 +114,7 @@ from .const import (
 )
 from .drivers import (
     ParameterDriver,
+    SceneDriver,
     async_store_z2m_scene,
     resolve_z2m_friendly_name,
 )
@@ -1983,14 +1984,31 @@ class ZoneLightOptionsFlow(OptionsFlow):
 
             if not errors:
                 registry = self._get_phase_registry()
+                all_ordered = registry.ordered_phases()
+                raw_phases = user_input.get("phase_ids")
+                if isinstance(raw_phases, list) and raw_phases:
+                    wanted = {str(pid) for pid in raw_phases}
+                    selected_phases = tuple(
+                        p for p in all_ordered if p.phase_id in wanted
+                    )
+                else:
+                    selected_phases = all_ordered
                 self._cal_targets = targets
-                self._cal_phases = registry.ordered_phases()
+                self._cal_phases = selected_phases or all_ordered
                 self._cal_phase_index = 0
                 self._cal_preview_sent_index = -1
                 self._cal_results_by_eid = results_by_eid
                 self._cal_custom_by_eid = custom_by_eid
                 return await self.async_step_calibrate_phase()
 
+        registry = self._get_phase_registry()
+        phase_options = [
+            selector.SelectOptionDict(
+                value=p.phase_id,
+                label=f"{p.name} ({p.phase_id}, ID {p.z2m_scene_id})",
+            )
+            for p in registry.ordered_phases()
+        ]
         light_options = [
             selector.SelectOptionDict(
                 value=lt[CONF_ENTITY_ID],
@@ -2011,7 +2029,17 @@ class ZoneLightOptionsFlow(OptionsFlow):
                             options=light_options,
                             multiple=True,
                         )
-                    )
+                    ),
+                    vol.Optional(
+                        "phase_ids",
+                        default=[p.phase_id for p in registry.ordered_phases()],
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=phase_options,
+                            multiple=True,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
                 }
             ),
             errors=errors,
@@ -2072,10 +2100,18 @@ class ZoneLightOptionsFlow(OptionsFlow):
 
             phase = self._cal_phases[self._cal_phase_index]
 
-            # Send live preview of this phase's current profile (or defaults) to all selected lights
+            # Send live preview: recall existing calibrated Z2M scene / saved profile if present,
+            # otherwise fall back to the phase's default brightness & Kelvin.
             if self._cal_preview_sent_index != self._cal_phase_index:
                 self._cal_preview_sent_index = self._cal_phase_index
                 param_driver = ParameterDriver(self.hass, registry, queue)
+                scene_driver = SceneDriver(
+                    self.hass,
+                    registry,
+                    queue,
+                    param_driver,
+                    z2m_base_topic=z2m_base,
+                )
                 opts = self._current_options_copy()
                 light_by_eid = {
                     str(lt.get(CONF_ENTITY_ID, "")): lt for lt in opts[CONF_LIGHTS]
@@ -2086,21 +2122,36 @@ class ZoneLightOptionsFlow(OptionsFlow):
                     progress=0.0,
                     timestamp=dt_util.now(),
                 )
-                for eid, _friendly, _drv in self._cal_targets:
+                for eid, friendly, drv in self._cal_targets:
                     light_dict = light_by_eid.get(eid, {})
-                    preview_cfg = LightConfig(
-                        entity_id=eid,
-                        room_id=str(light_dict.get(CONF_ROOM_ID, "")),
-                        name=str(light_dict.get(CONF_LIGHT_NAME, eid)),
-                        driver_type=DRIVER_PARAMETER,
-                        custom_phase_params=copy.deepcopy(
-                            self._cal_custom_by_eid.get(eid, {})
-                        ),
-                        capability_override=light_dict.get(CONF_CAPABILITY_OVERRIDE),
-                    )
-                    await param_driver.async_apply_context(
-                        preview_cfg, preview_ctx, priority=CommandPriority.HIGH
-                    )
+                    saved_scenes = dict(self._cal_results_by_eid.get(eid, {}))
+                    if drv == DRIVER_SCENE and phase.phase_id in saved_scenes:
+                        scene_cfg = LightConfig(
+                            entity_id=eid,
+                            room_id=str(light_dict.get(CONF_ROOM_ID, "")),
+                            name=str(light_dict.get(CONF_LIGHT_NAME, eid)),
+                            driver_type=DRIVER_SCENE,
+                            z2m_friendly_name=friendly,
+                            calibrated_scenes=saved_scenes,
+                            capability_override=light_dict.get(CONF_CAPABILITY_OVERRIDE),
+                        )
+                        await scene_driver.async_apply_context(
+                            scene_cfg, preview_ctx, priority=CommandPriority.HIGH
+                        )
+                    else:
+                        preview_cfg = LightConfig(
+                            entity_id=eid,
+                            room_id=str(light_dict.get(CONF_ROOM_ID, "")),
+                            name=str(light_dict.get(CONF_LIGHT_NAME, eid)),
+                            driver_type=DRIVER_PARAMETER,
+                            custom_phase_params=copy.deepcopy(
+                                self._cal_custom_by_eid.get(eid, {})
+                            ),
+                            capability_override=light_dict.get(CONF_CAPABILITY_OVERRIDE),
+                        )
+                        await param_driver.async_apply_context(
+                            preview_cfg, preview_ctx, priority=CommandPriority.HIGH
+                        )
                 await queue.wait_until_idle()
 
             light_names = ", ".join(name for _eid, name, _drv in self._cal_targets)
